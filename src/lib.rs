@@ -1,0 +1,111 @@
+#![forbid(unsafe_code)]
+
+mod compiler;
+mod emit;
+pub mod limits;
+pub mod model;
+mod parse_inventory;
+mod parse_json;
+mod parse_plan;
+mod verifier;
+
+pub use compiler::align_up_checked;
+pub use emit::{
+    render_error_json, render_plan_json, render_verify_receipt_json, truncate_error_echo,
+    MAX_ERROR_ECHO_BYTES,
+};
+pub use model::*;
+pub use parse_plan::{glob_match, glob_match_counted};
+
+use crate::limits::{MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES};
+
+fn check_byte_cap(bytes: &[u8], cap: usize, resource: LimitResource) -> Result<(), CompileError> {
+    if bytes.len() > cap {
+        return Err(CompileError::new(
+            ErrorCode::LimitExceeded,
+            ErrorStage::IoLimits,
+            format!("input exceeded {} limit of {}", resource.as_str(), cap),
+            vec![
+                ("resource", ContextValue::Str(resource.as_str().to_string())),
+                ("limit", ContextValue::U64(cap as u64)),
+            ],
+        ));
+    }
+    Ok(())
+}
+
+/// Compiles raw `.shardplan` and inventory bytes through byte-cap checks, plan/inventory parsing, definition validation, bijection, cast validation, and layout calculation.
+pub fn compile_plan_bytes(
+    plan_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+) -> Result<CompiledPlan, CompileError> {
+    check_byte_cap(plan_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+
+    let parsed_plan = parse_plan::parse_plan_bytes(plan_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let defs = compiler::validate_defs(&parsed_plan, &raw_tensors)?;
+    compiler::compile_validated(&defs)
+}
+
+/// Compiles `.shardplan` and inventory `&str` inputs into a deterministic `CompiledPlan`.
+pub fn compile_plan(
+    plan_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+) -> Result<CompiledPlan, CompileError> {
+    compile_plan_bytes(
+        plan_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+    )
+}
+
+/// Independently verifies raw compiled JSON bytes against `.shardplan` and inventory bytes.
+///
+/// Executes byte-cap checks, plan/inventory/compiled-JSON parsing, definition validation, and independent `u128` verification.
+/// Never invokes compiler bijection, cast, or layout calculation passes.
+pub fn verify_compiled_plan_bytes(
+    plan_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+    compiled_bytes: &[u8],
+) -> Result<VerifyReceipt, CompileError> {
+    check_byte_cap(plan_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+    check_byte_cap(
+        compiled_bytes,
+        MAX_COMPILED_BYTES,
+        LimitResource::CompiledBytes,
+    )?;
+
+    let parsed_plan = parse_plan::parse_plan_bytes(plan_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let compiled = parse_json::parse_compiled_json(compiled_bytes)?;
+    let defs = compiler::validate_defs(&parsed_plan, &raw_tensors)?;
+    verifier::verify_compiled_plan(&defs, &compiled)
+}
+
+/// Independently verifies a compiled plan JSON string against `.shardplan` and inventory `&str` inputs.
+pub fn verify_compiled_plan_json(
+    plan_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+    compiled_json: &str,
+) -> Result<VerifyReceipt, CompileError> {
+    verify_compiled_plan_bytes(
+        plan_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+        compiled_json.as_bytes(),
+    )
+}

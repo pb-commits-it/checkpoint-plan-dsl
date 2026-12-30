@@ -1,0 +1,1292 @@
+{
+  "schema_version": 1,
+  "project": "checkpoint-plan-dsl",
+  "slice": "S1",
+  "expectation_status": "hand_derived_unmeasured",
+  "note": "All vectors, byte offsets, padding totals, shard sizes, and error expectations are hand-derived synthetic design expectations, not measured product results.",
+  "valid_vectors": [
+    {
+      "id": "V01",
+      "title": "Multi-shard 4096-byte O_DIRECT aligned layout with casts, header padding, zero-pad rem==0, and tail padding",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault align=4096 end_align=4096 header=0 budget=40960 order=name_asc\nshard shard-000 header=512\nshard shard-001 header=4096\nassign exact:embed.weight shard=shard-000 cast=bf16\nassign exact:layers.0.attn.q_proj shard=shard-000 cast=bf16\nassign exact:layers.0.norm.weight shard=shard-000\nassign prefix:layers.1.mlp. shard=shard-001 cast=i8\nassign glob:layers.1.*.weight shard=shard-001 cast=f16\nassign exact:lm_head.weight shard=shard-001 cast=bf16\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"embed.weight\", \"dtype\": \"f32\", \"shape\": [128, 64]}, {\"name\": \"layers.0.attn.q_proj\", \"dtype\": \"f32\", \"shape\": [64, 64]}, {\"name\": \"layers.0.norm.weight\", \"dtype\": \"f32\", \"shape\": [192]}, {\"name\": \"layers.1.mlp.down\", \"dtype\": \"f32\", \"shape\": [96, 64]}, {\"name\": \"layers.1.norm.weight\", \"dtype\": \"f32\", \"shape\": [192]}, {\"name\": \"lm_head.weight\", \"dtype\": \"f32\", \"shape\": [128, 64]}]}\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "bbd014fb97f3b1ebcf6cd0cfab1c652f83424b4fbccddaaa1f865c156093b0da",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 2,
+          "tensor_count": 6,
+          "total_src_bytes": 108032,
+          "total_dst_bytes": 48256,
+          "total_header_bytes": 4608,
+          "total_pad_bytes": 12672,
+          "total_plan_bytes": 65536
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "shard-000",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 512,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 49920,
+            "payload_bytes": 25344,
+            "tail_pad_bytes": 3328,
+            "total_pad_bytes": 6912,
+            "total_bytes": 32768,
+            "budget_headroom_bytes": 8192,
+            "tensors": [
+              {
+                "name": "embed.weight",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3584,
+                "offset_bytes": 4096,
+                "end_bytes": 20480
+              },
+              {
+                "name": "layers.0.attn.q_proj",
+                "rule_index": 1,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [64, 64],
+                "elem_count": 4096,
+                "src_bytes": 16384,
+                "dst_bytes": 8192,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 20480,
+                "end_bytes": 28672
+              },
+              {
+                "name": "layers.0.norm.weight",
+                "rule_index": 2,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 768,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 28672,
+                "end_bytes": 29440
+              }
+            ]
+          },
+          {
+            "shard_index": 1,
+            "shard_id": "shard-001",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 4096,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 58112,
+            "payload_bytes": 22912,
+            "tail_pad_bytes": 0,
+            "total_pad_bytes": 5760,
+            "total_bytes": 32768,
+            "budget_headroom_bytes": 8192,
+            "tensors": [
+              {
+                "name": "layers.1.mlp.down",
+                "rule_index": 3,
+                "src_dtype": "f32",
+                "dst_dtype": "i8",
+                "cast_applied": true,
+                "shape": [96, 64],
+                "elem_count": 6144,
+                "src_bytes": 24576,
+                "dst_bytes": 6144,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 4096,
+                "end_bytes": 10240
+              },
+              {
+                "name": "layers.1.norm.weight",
+                "rule_index": 4,
+                "src_dtype": "f32",
+                "dst_dtype": "f16",
+                "cast_applied": true,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 2048,
+                "offset_bytes": 12288,
+                "end_bytes": 12672
+              },
+              {
+                "name": "lm_head.weight",
+                "rule_index": 5,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3712,
+                "offset_bytes": 16384,
+                "end_bytes": 32768
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "V02",
+      "title": "Rank-0 scalar tensor, 3D tensor, header=0 (offset_0 == 0), and 64-byte cache-line alignment",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault align=64 header=0 budget=4096\nshard s0\nassign exact:global.scale shard=s0\nassign exact:conv.kernel shard=s0 cast=bf16\nassign exact:conv.bias shard=s0 cast=f32\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"global.scale\", \"dtype\": \"f32\", \"shape\": []}, {\"name\": \"conv.kernel\", \"dtype\": \"f32\", \"shape\": [2, 3, 5]}, {\"name\": \"conv.bias\", \"dtype\": \"f64\", \"shape\": [2]}]}\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "e89b6140795236c0317018a8c5c0046a533ae55c1efe365e72c23cbb3fee6549",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 1,
+          "tensor_count": 3,
+          "total_src_bytes": 140,
+          "total_dst_bytes": 72,
+          "total_header_bytes": 0,
+          "total_pad_bytes": 120,
+          "total_plan_bytes": 192
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "s0",
+            "order": "name_asc",
+            "align_bytes": 64,
+            "end_align_bytes": 64,
+            "header_bytes": 0,
+            "budget_bytes": 4096,
+            "tensor_count": 3,
+            "src_bytes": 140,
+            "payload_bytes": 72,
+            "tail_pad_bytes": 60,
+            "total_pad_bytes": 120,
+            "total_bytes": 192,
+            "budget_headroom_bytes": 3904,
+            "tensors": [
+              {
+                "name": "conv.bias",
+                "rule_index": 2,
+                "src_dtype": "f64",
+                "dst_dtype": "f32",
+                "cast_applied": true,
+                "shape": [2],
+                "elem_count": 2,
+                "src_bytes": 16,
+                "dst_bytes": 8,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 0,
+                "end_bytes": 8
+              },
+              {
+                "name": "conv.kernel",
+                "rule_index": 1,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [2, 3, 5],
+                "elem_count": 30,
+                "src_bytes": 120,
+                "dst_bytes": 60,
+                "align_bytes": 64,
+                "pad_before_bytes": 56,
+                "offset_bytes": 64,
+                "end_bytes": 124
+              },
+              {
+                "name": "global.scale",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [],
+                "elem_count": 1,
+                "src_bytes": 4,
+                "dst_bytes": 4,
+                "align_bytes": 64,
+                "pad_before_bytes": 4,
+                "offset_bytes": 128,
+                "end_bytes": 132
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "V03",
+      "title": "Mixed per-rule alignment promotion, size_desc_name_asc tie-breaker, and canonical shard sorting",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\n# Declare shard-b before shard-a to test canonical lexicographic shard output order\nshard shard-b budget=16384 header=0 align=4096 end_align=4096\nshard shard-a budget=16384 header=128 align=64 end_align=4096 order=size_desc_name_asc\nassign glob:*.bias shard=shard-a\nassign exact:w.proj shard=shard-a cast=bf16 align=4096\nassign exact:tail.weight shard=shard-b\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"b1.bias\", \"dtype\": \"f32\", \"shape\": [16]}, {\"name\": \"a1.bias\", \"dtype\": \"f32\", \"shape\": [16]}, {\"name\": \"w.proj\", \"dtype\": \"f32\", \"shape\": [64, 32]}, {\"name\": \"tail.weight\", \"dtype\": \"bf16\", \"shape\": [32, 32]}]}\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "02a52691a0fbbc993ee6a11bccf810f0978055cc6bbe89598851d5612009175e",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 2,
+          "tensor_count": 4,
+          "total_src_bytes": 10368,
+          "total_dst_bytes": 6272,
+          "total_header_bytes": 128,
+          "total_pad_bytes": 9984,
+          "total_plan_bytes": 16384
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "shard-a",
+            "order": "size_desc_name_asc",
+            "align_bytes": 64,
+            "end_align_bytes": 4096,
+            "header_bytes": 128,
+            "budget_bytes": 16384,
+            "tensor_count": 3,
+            "src_bytes": 8320,
+            "payload_bytes": 4224,
+            "tail_pad_bytes": 3968,
+            "total_pad_bytes": 7936,
+            "total_bytes": 12288,
+            "budget_headroom_bytes": 4096,
+            "tensors": [
+              {
+                "name": "w.proj",
+                "rule_index": 1,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [64, 32],
+                "elem_count": 2048,
+                "src_bytes": 8192,
+                "dst_bytes": 4096,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3968,
+                "offset_bytes": 4096,
+                "end_bytes": 8192
+              },
+              {
+                "name": "a1.bias",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [16],
+                "elem_count": 16,
+                "src_bytes": 64,
+                "dst_bytes": 64,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 8192,
+                "end_bytes": 8256
+              },
+              {
+                "name": "b1.bias",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [16],
+                "elem_count": 16,
+                "src_bytes": 64,
+                "dst_bytes": 64,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 8256,
+                "end_bytes": 8320
+              }
+            ]
+          },
+          {
+            "shard_index": 1,
+            "shard_id": "shard-b",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 0,
+            "budget_bytes": 16384,
+            "tensor_count": 1,
+            "src_bytes": 2048,
+            "payload_bytes": 2048,
+            "tail_pad_bytes": 2048,
+            "total_pad_bytes": 2048,
+            "total_bytes": 4096,
+            "budget_headroom_bytes": 12288,
+            "tensors": [
+              {
+                "name": "tail.weight",
+                "rule_index": 2,
+                "src_dtype": "bf16",
+                "dst_dtype": "bf16",
+                "cast_applied": false,
+                "shape": [32, 32],
+                "elem_count": 1024,
+                "src_bytes": 2048,
+                "dst_bytes": 2048,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 0,
+                "end_bytes": 2048
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "V04",
+      "title": "TSV inventory equivalence to V01 with reversed row order (must produce byte-identical plan JSON to V01)",
+      "subcommand": "compile",
+      "inventory_format": "tsv",
+      "must_match_vector_output": "V01",
+      "plan_text": "version 1\ndefault align=4096 end_align=4096 header=0 budget=40960 order=name_asc\nshard shard-000 header=512\nshard shard-001 header=4096\nassign exact:embed.weight shard=shard-000 cast=bf16\nassign exact:layers.0.attn.q_proj shard=shard-000 cast=bf16\nassign exact:layers.0.norm.weight shard=shard-000\nassign prefix:layers.1.mlp. shard=shard-001 cast=i8\nassign glob:layers.1.*.weight shard=shard-001 cast=f16\nassign exact:lm_head.weight shard=shard-001 cast=bf16\n",
+      "inventory_text": "name\tdtype\tshape\nlm_head.weight\tf32\t128x64\nlayers.1.norm.weight\tf32\t192\nlayers.1.mlp.down\tf32\t96x64\nlayers.0.norm.weight\tf32\t192\nlayers.0.attn.q_proj\tf32\t64x64\nembed.weight\tf32\t128x64\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "bbd014fb97f3b1ebcf6cd0cfab1c652f83424b4fbccddaaa1f865c156093b0da",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 2,
+          "tensor_count": 6,
+          "total_src_bytes": 108032,
+          "total_dst_bytes": 48256,
+          "total_header_bytes": 4608,
+          "total_pad_bytes": 12672,
+          "total_plan_bytes": 65536
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "shard-000",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 512,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 49920,
+            "payload_bytes": 25344,
+            "tail_pad_bytes": 3328,
+            "total_pad_bytes": 6912,
+            "total_bytes": 32768,
+            "budget_headroom_bytes": 8192,
+            "tensors": [
+              {
+                "name": "embed.weight",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3584,
+                "offset_bytes": 4096,
+                "end_bytes": 20480
+              },
+              {
+                "name": "layers.0.attn.q_proj",
+                "rule_index": 1,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [64, 64],
+                "elem_count": 4096,
+                "src_bytes": 16384,
+                "dst_bytes": 8192,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 20480,
+                "end_bytes": 28672
+              },
+              {
+                "name": "layers.0.norm.weight",
+                "rule_index": 2,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 768,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 28672,
+                "end_bytes": 29440
+              }
+            ]
+          },
+          {
+            "shard_index": 1,
+            "shard_id": "shard-001",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 4096,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 58112,
+            "payload_bytes": 22912,
+            "tail_pad_bytes": 0,
+            "total_pad_bytes": 5760,
+            "total_bytes": 32768,
+            "budget_headroom_bytes": 8192,
+            "tensors": [
+              {
+                "name": "layers.1.mlp.down",
+                "rule_index": 3,
+                "src_dtype": "f32",
+                "dst_dtype": "i8",
+                "cast_applied": true,
+                "shape": [96, 64],
+                "elem_count": 6144,
+                "src_bytes": 24576,
+                "dst_bytes": 6144,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 4096,
+                "end_bytes": 10240
+              },
+              {
+                "name": "layers.1.norm.weight",
+                "rule_index": 4,
+                "src_dtype": "f32",
+                "dst_dtype": "f16",
+                "cast_applied": true,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 2048,
+                "offset_bytes": 12288,
+                "end_bytes": 12672
+              },
+              {
+                "name": "lm_head.weight",
+                "rule_index": 5,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3712,
+                "offset_bytes": 16384,
+                "end_bytes": 32768
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "V05",
+      "title": "Lossless widening casts (bf16/f16->f32, u8/i8->i16), TSV scalar, rule_order_name_asc, and end_align=1",
+      "subcommand": "compile",
+      "inventory_format": "tsv",
+      "plan_text": "version 1\nshard main budget=4096 header=16 align=64 end_align=1 order=rule_order_name_asc\nassign exact:z.first shard=main cast=f32\nassign glob:*.second shard=main cast=i16\nassign exact:c.scale shard=main cast=f32\n",
+      "inventory_text": "name\tdtype\tshape\nb.second\ti8\t5\nc.scale\tf16\tscalar\nz.first\tbf16\t10\na.second\tu8\t20\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "afe2b962d48f5062d972d92610d7bdad657967081ee7717433b1e1c445fd31d7",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 1,
+          "tensor_count": 4,
+          "total_src_bytes": 47,
+          "total_dst_bytes": 94,
+          "total_header_bytes": 16,
+          "total_pad_bytes": 150,
+          "total_plan_bytes": 260
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "main",
+            "order": "rule_order_name_asc",
+            "align_bytes": 64,
+            "end_align_bytes": 1,
+            "header_bytes": 16,
+            "budget_bytes": 4096,
+            "tensor_count": 4,
+            "src_bytes": 47,
+            "payload_bytes": 94,
+            "tail_pad_bytes": 0,
+            "total_pad_bytes": 150,
+            "total_bytes": 260,
+            "budget_headroom_bytes": 3836,
+            "tensors": [
+              {
+                "name": "z.first",
+                "rule_index": 0,
+                "src_dtype": "bf16",
+                "dst_dtype": "f32",
+                "cast_applied": true,
+                "shape": [10],
+                "elem_count": 10,
+                "src_bytes": 20,
+                "dst_bytes": 40,
+                "align_bytes": 64,
+                "pad_before_bytes": 48,
+                "offset_bytes": 64,
+                "end_bytes": 104
+              },
+              {
+                "name": "a.second",
+                "rule_index": 1,
+                "src_dtype": "u8",
+                "dst_dtype": "i16",
+                "cast_applied": true,
+                "shape": [20],
+                "elem_count": 20,
+                "src_bytes": 20,
+                "dst_bytes": 40,
+                "align_bytes": 64,
+                "pad_before_bytes": 24,
+                "offset_bytes": 128,
+                "end_bytes": 168
+              },
+              {
+                "name": "b.second",
+                "rule_index": 1,
+                "src_dtype": "i8",
+                "dst_dtype": "i16",
+                "cast_applied": true,
+                "shape": [5],
+                "elem_count": 5,
+                "src_bytes": 5,
+                "dst_bytes": 10,
+                "align_bytes": 64,
+                "pad_before_bytes": 24,
+                "offset_bytes": 192,
+                "end_bytes": 202
+              },
+              {
+                "name": "c.scale",
+                "rule_index": 2,
+                "src_dtype": "f16",
+                "dst_dtype": "f32",
+                "cast_applied": true,
+                "shape": [],
+                "elem_count": 1,
+                "src_bytes": 2,
+                "dst_bytes": 4,
+                "align_bytes": 64,
+                "pad_before_bytes": 54,
+                "offset_bytes": 256,
+                "end_bytes": 260
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "V06",
+      "title": "Discriminator vector: dst_bytes vs src_bytes ordering, shard.align end_align inheritance, '?' wildcard, both-end glob anchoring, CRLF normalization, and trailing '#' comments",
+      "subcommand": "compile",
+      "inventory_format": "tsv",
+      "plan_text": "version 1 # schema v1\r\ndefault align=4096 budget=32768 # omit end_align to test shard.align inheritance\r\nshard shard-a align=64 order=size_desc_name_asc # end_align inherits 64, not default 4096\r\nshard shard-b align=64 # end_align inherits 64\r\nassign glob:big_sr?.w shard=shard-a cast=i8 # ? wildcard; f32(4096B) -> i8(1024B)\r\nassign exact:big_dst.w shard=shard-a cast=f32 # bf16(2048B) -> f32(4096B)\r\nassign glob:mid.? shard=shard-a # ? wildcard + left/right anchoring test\r\nassign exact:pre.mid.b shard=shard-b # left-anchor guard\r\nassign exact:mid.b.suf shard=shard-b # right-anchor guard\r\n",
+      "inventory_text": "name\tdtype\tshape\r\nbig_src.w\tf32\t1024\r\nbig_dst.w\tbf16\t1024\r\nmid.b\ti8\t10\r\npre.mid.b\ti8\t16\r\nmid.b.suf\ti8\t16\r\n",
+      "expected_exit_code": 0,
+      "expected_canonical_sha256": "244287f36341f243d346ba3e4aeb4114c581394baebfbc05291e0dbc83442560",
+      "expected_output": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 2,
+          "tensor_count": 5,
+          "total_src_bytes": 6186,
+          "total_dst_bytes": 5162,
+          "total_header_bytes": 0,
+          "total_pad_bytes": 150,
+          "total_plan_bytes": 5312
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "shard-a",
+            "order": "size_desc_name_asc",
+            "align_bytes": 64,
+            "end_align_bytes": 64,
+            "header_bytes": 0,
+            "budget_bytes": 32768,
+            "tensor_count": 3,
+            "src_bytes": 6154,
+            "payload_bytes": 5130,
+            "tail_pad_bytes": 54,
+            "total_pad_bytes": 54,
+            "total_bytes": 5184,
+            "budget_headroom_bytes": 27584,
+            "tensors": [
+              {
+                "name": "big_dst.w",
+                "rule_index": 1,
+                "src_dtype": "bf16",
+                "dst_dtype": "f32",
+                "cast_applied": true,
+                "shape": [1024],
+                "elem_count": 1024,
+                "src_bytes": 2048,
+                "dst_bytes": 4096,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 0,
+                "end_bytes": 4096
+              },
+              {
+                "name": "big_src.w",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "i8",
+                "cast_applied": true,
+                "shape": [1024],
+                "elem_count": 1024,
+                "src_bytes": 4096,
+                "dst_bytes": 1024,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 4096,
+                "end_bytes": 5120
+              },
+              {
+                "name": "mid.b",
+                "rule_index": 2,
+                "src_dtype": "i8",
+                "dst_dtype": "i8",
+                "cast_applied": false,
+                "shape": [10],
+                "elem_count": 10,
+                "src_bytes": 10,
+                "dst_bytes": 10,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 5120,
+                "end_bytes": 5130
+              }
+            ]
+          },
+          {
+            "shard_index": 1,
+            "shard_id": "shard-b",
+            "order": "name_asc",
+            "align_bytes": 64,
+            "end_align_bytes": 64,
+            "header_bytes": 0,
+            "budget_bytes": 32768,
+            "tensor_count": 2,
+            "src_bytes": 32,
+            "payload_bytes": 32,
+            "tail_pad_bytes": 48,
+            "total_pad_bytes": 96,
+            "total_bytes": 128,
+            "budget_headroom_bytes": 32640,
+            "tensors": [
+              {
+                "name": "mid.b.suf",
+                "rule_index": 4,
+                "src_dtype": "i8",
+                "dst_dtype": "i8",
+                "cast_applied": false,
+                "shape": [16],
+                "elem_count": 16,
+                "src_bytes": 16,
+                "dst_bytes": 16,
+                "align_bytes": 64,
+                "pad_before_bytes": 0,
+                "offset_bytes": 0,
+                "end_bytes": 16
+              },
+              {
+                "name": "pre.mid.b",
+                "rule_index": 3,
+                "src_dtype": "i8",
+                "dst_dtype": "i8",
+                "cast_applied": false,
+                "shape": [16],
+                "elem_count": 16,
+                "src_bytes": 16,
+                "dst_bytes": 16,
+                "align_bytes": 64,
+                "pad_before_bytes": 48,
+                "offset_bytes": 64,
+                "end_bytes": 80
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "reject_vectors": [
+    {
+      "id": "R01",
+      "title": "Bijection rejection: dropped source tensor",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:embed.weight shard=shard-000\nassign prefix:layers.0. shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"embed.weight\", \"dtype\": \"f32\", \"shape\": [64]}, {\"name\": \"layers.0.norm.weight\", \"dtype\": \"f32\", \"shape\": [64]}, {\"name\": \"layers.1.norm.weight\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_BIJECTION_DROPPED_TENSOR",
+        "stage": "bijection",
+        "context": {
+          "tensor": "layers.1.norm.weight"
+        }
+      }
+    },
+    {
+      "id": "R02",
+      "title": "Bijection rejection: duplicate/overlapping rule match across shards",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault budget=65536\nshard shard-000\nshard shard-001\nassign prefix:layers.0. shard=shard-000\nassign glob:*.weight shard=shard-001\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"layers.0.attn.weight\", \"dtype\": \"f32\", \"shape\": [64, 64]}, {\"name\": \"lm_head.weight\", \"dtype\": \"f32\", \"shape\": [64, 64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_BIJECTION_DUPLICATE_MATCH",
+        "stage": "bijection",
+        "context": {
+          "tensor": "layers.0.attn.weight",
+          "rule_indices": [0, 1]
+        }
+      }
+    },
+    {
+      "id": "R03",
+      "title": "Bijection precedence: dangling exact typo wins over dropped tensor",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:embed.weight shard=shard-000\nassign exact:lm_haed.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"embed.weight\", \"dtype\": \"f32\", \"shape\": [64]}, {\"name\": \"lm_head.weight\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_UNKNOWN_TENSOR",
+        "stage": "bijection",
+        "context": {
+          "rule_index": 1,
+          "tensor": "lm_haed.weight"
+        }
+      }
+    },
+    {
+      "id": "R04",
+      "title": "Bijection rejection: unused glob rule matching zero tensors",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign prefix:layers.0. shard=shard-000\nassign glob:layers.9.* shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"layers.0.norm.weight\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_UNUSED_RULE",
+        "stage": "bijection",
+        "context": {
+          "rule_index": 1
+        }
+      }
+    },
+    {
+      "id": "R05",
+      "title": "Bijection rejection: declared shard receives zero tensors",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault budget=65536\nshard shard-000\nshard shard-001\nassign exact:embed.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"embed.weight\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_EMPTY_SHARD",
+        "stage": "bijection",
+        "context": {
+          "shard_id": "shard-001"
+        }
+      }
+    },
+    {
+      "id": "R06",
+      "title": "Budget overflow: 4096-byte O_DIRECT padding pushes 6400B payload + 512B header to 20480B > 16384B",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=16384 header=512 align=4096 end_align=4096\nassign glob:* shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.bias\", \"dtype\": \"f32\", \"shape\": [256]}, {\"name\": \"b.bias\", \"dtype\": \"f32\", \"shape\": [256]}, {\"name\": \"c.weight\", \"dtype\": \"f32\", \"shape\": [1024]}, {\"name\": \"d.bias\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_BUDGET_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "shard_id": "shard-000",
+          "total_bytes": 20480,
+          "budget_bytes": 16384
+        }
+      }
+    },
+    {
+      "id": "R07",
+      "title": "Budget overflow: bf16->f32 widening cast doubles payload from 8192B to 16384B (+ 4096B header > 16384B)",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=16384 header=4096 align=4096 end_align=4096\nassign exact:attn.weight shard=shard-000 cast=f32\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"attn.weight\", \"dtype\": \"bf16\", \"shape\": [64, 64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_BUDGET_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "shard_id": "shard-000",
+          "total_bytes": 20480,
+          "budget_bytes": 16384
+        }
+      }
+    },
+    {
+      "id": "R08",
+      "title": "Illegal cast i8->f32 takes Stage 6 precedence over Stage 7 budget overflow",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=8192 header=4096 align=4096 end_align=4096\nassign exact:q.weight shard=shard-000 cast=f32\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"q.weight\", \"dtype\": \"i8\", \"shape\": [64, 64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_ILLEGAL_CAST",
+        "stage": "cast",
+        "context": {
+          "tensor": "q.weight",
+          "src_dtype": "i8",
+          "dst_dtype": "f32"
+        }
+      }
+    },
+    {
+      "id": "R09",
+      "title": "Illegal cast: direct peer 16-bit float cross-cast bf16->f16",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:attn.k_proj shard=shard-000 cast=f16\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"attn.k_proj\", \"dtype\": \"bf16\", \"shape\": [32, 32]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_ILLEGAL_CAST",
+        "stage": "cast",
+        "context": {
+          "tensor": "attn.k_proj",
+          "src_dtype": "bf16",
+          "dst_dtype": "f16"
+        }
+      }
+    },
+    {
+      "id": "R10",
+      "title": "Checked u64 overflow in Stage 4 shape element-count multiplication (2^32 * 2^32 = 2^64)",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:huge.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"huge.weight\", \"dtype\": \"u8\", \"shape\": [4294967296, 4294967296]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INT_OVERFLOW",
+        "stage": "validate_defs",
+        "context": {
+          "tensor": "huge.weight",
+          "operation": "elem_count"
+        }
+      }
+    },
+    {
+      "id": "R11",
+      "title": "Checked u64 overflow in Stage 6 widening cast byte size (2^61 elems bf16->f64 = 2^64)",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=18446744073709551615\nassign exact:wide.weight shard=shard-000 cast=f64\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"wide.weight\", \"dtype\": \"bf16\", \"shape\": [2305843009213693952]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INT_OVERFLOW",
+        "stage": "cast",
+        "context": {
+          "tensor": "wide.weight",
+          "operation": "dst_bytes"
+        }
+      }
+    },
+    {
+      "id": "R12",
+      "title": "Checked u64 overflow in Stage 7 offset+dst_bytes byte-position addition",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=18446744073709551615 header=4096 align=4096 end_align=4096\nassign exact:nearmax.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"nearmax.weight\", \"dtype\": \"u8\", \"shape\": [18446744073709551600]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INT_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "shard_id": "shard-000",
+          "tensor": "nearmax.weight",
+          "operation": "end_bytes"
+        }
+      }
+    },
+    {
+      "id": "R13",
+      "title": "Invalid alignment: non-power-of-two align=3000",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536 align=3000\nassign exact:a.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.weight\", \"dtype\": \"f32\", \"shape\": [16]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INVALID_ALIGN",
+        "stage": "validate_defs",
+        "context": {
+          "shard_id": "shard-000",
+          "align": 3000
+        }
+      }
+    },
+    {
+      "id": "R14",
+      "title": "Alignment floor violation: rule align=64 weakens shard align=4096",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536 align=4096\nassign exact:a.bias shard=shard-000 align=64\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.bias\", \"dtype\": \"f32\", \"shape\": [16]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_ALIGN_WEAKENS_SHARD",
+        "stage": "validate_defs",
+        "context": {
+          "rule_index": 0,
+          "shard_id": "shard-000",
+          "rule_align": 64,
+          "shard_align": 4096
+        }
+      }
+    },
+    {
+      "id": "R15",
+      "title": "Duplicate tensor name in inventory",
+      "subcommand": "compile",
+      "inventory_format": "tsv",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:embed.weight shard=shard-000\n",
+      "inventory_text": "name\tdtype\tshape\nembed.weight\tf32\t64\nembed.weight\tbf16\t64\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_DUPLICATE_TENSOR",
+        "stage": "validate_defs",
+        "context": {
+          "tensor": "embed.weight"
+        }
+      }
+    },
+    {
+      "id": "R16",
+      "title": "Invalid zero dimension in tensor shape",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:bad.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"bad.weight\", \"dtype\": \"f32\", \"shape\": [128, 0]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INVALID_SHAPE",
+        "stage": "validate_defs",
+        "context": {
+          "tensor": "bad.weight"
+        }
+      }
+    },
+    {
+      "id": "R17",
+      "title": "Strict JSON parser rejects duplicate object key in inventory",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign exact:a.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.weight\", \"dtype\": \"f32\", \"dtype\": \"bf16\", \"shape\": [16]}]}\n",
+      "expected_exit_code": 2,
+      "expected_error": {
+        "code": "E_INVENTORY_SYNTAX",
+        "stage": "parse_inventory",
+        "context": {
+          "reason": "duplicate_key",
+          "key": "dtype"
+        }
+      }
+    },
+    {
+      "id": "R18",
+      "title": "Hostile glob pattern with 5 '*' wildcards exceeds <=4 wildcard cap",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=65536\nassign glob:*a*b*c*d* shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.b.c.d\", \"dtype\": \"f32\", \"shape\": [16]}]}\n",
+      "expected_exit_code": 2,
+      "expected_error": {
+        "code": "E_PLAN_SYNTAX",
+        "stage": "parse_plan",
+        "context": {
+          "line": 3,
+          "reason": "too_many_wildcards"
+        }
+      }
+    },
+    {
+      "id": "R19",
+      "title": "Unsupported .shardplan DSL version 2",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 2\nshard shard-000 budget=65536\nassign exact:a.weight shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.weight\", \"dtype\": \"f32\", \"shape\": [16]}]}\n",
+      "expected_exit_code": 2,
+      "expected_error": {
+        "code": "E_UNSUPPORTED_VERSION",
+        "stage": "parse_plan",
+        "context": {
+          "version": 2
+        }
+      }
+    },
+    {
+      "id": "R20",
+      "title": "Independent verifier rejects tampered V01 plan with spurious 4096B padding (minimal-padding violation)",
+      "subcommand": "verify",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault align=4096 end_align=4096 header=0 budget=40960 order=name_asc\nshard shard-000 header=512\nshard shard-001 header=4096\nassign exact:embed.weight shard=shard-000 cast=bf16\nassign exact:layers.0.attn.q_proj shard=shard-000 cast=bf16\nassign exact:layers.0.norm.weight shard=shard-000\nassign prefix:layers.1.mlp. shard=shard-001 cast=i8\nassign glob:layers.1.*.weight shard=shard-001 cast=f16\nassign exact:lm_head.weight shard=shard-001 cast=bf16\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"embed.weight\", \"dtype\": \"f32\", \"shape\": [128, 64]}, {\"name\": \"layers.0.attn.q_proj\", \"dtype\": \"f32\", \"shape\": [64, 64]}, {\"name\": \"layers.0.norm.weight\", \"dtype\": \"f32\", \"shape\": [192]}, {\"name\": \"layers.1.mlp.down\", \"dtype\": \"f32\", \"shape\": [96, 64]}, {\"name\": \"layers.1.norm.weight\", \"dtype\": \"f32\", \"shape\": [192]}, {\"name\": \"lm_head.weight\", \"dtype\": \"f32\", \"shape\": [128, 64]}]}\n",
+      "compiled_json_tampered": {
+        "schema_version": 1,
+        "summary": {
+          "shard_count": 2,
+          "tensor_count": 6,
+          "total_src_bytes": 108032,
+          "total_dst_bytes": 48256,
+          "total_header_bytes": 4608,
+          "total_pad_bytes": 16768,
+          "total_plan_bytes": 69632
+        },
+        "shards": [
+          {
+            "shard_index": 0,
+            "shard_id": "shard-000",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 512,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 49920,
+            "payload_bytes": 25344,
+            "tail_pad_bytes": 3328,
+            "total_pad_bytes": 11008,
+            "total_bytes": 36864,
+            "budget_headroom_bytes": 4096,
+            "tensors": [
+              {
+                "name": "embed.weight",
+                "rule_index": 0,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3584,
+                "offset_bytes": 4096,
+                "end_bytes": 20480
+              },
+              {
+                "name": "layers.0.attn.q_proj",
+                "rule_index": 1,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [64, 64],
+                "elem_count": 4096,
+                "src_bytes": 16384,
+                "dst_bytes": 8192,
+                "align_bytes": 4096,
+                "pad_before_bytes": 4096,
+                "offset_bytes": 24576,
+                "end_bytes": 32768
+              },
+              {
+                "name": "layers.0.norm.weight",
+                "rule_index": 2,
+                "src_dtype": "f32",
+                "dst_dtype": "f32",
+                "cast_applied": false,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 768,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 32768,
+                "end_bytes": 33536
+              }
+            ]
+          },
+          {
+            "shard_index": 1,
+            "shard_id": "shard-001",
+            "order": "name_asc",
+            "align_bytes": 4096,
+            "end_align_bytes": 4096,
+            "header_bytes": 4096,
+            "budget_bytes": 40960,
+            "tensor_count": 3,
+            "src_bytes": 58112,
+            "payload_bytes": 22912,
+            "tail_pad_bytes": 0,
+            "total_pad_bytes": 5760,
+            "total_bytes": 32768,
+            "budget_headroom_bytes": 8192,
+            "tensors": [
+              {
+                "name": "layers.1.mlp.down",
+                "rule_index": 3,
+                "src_dtype": "f32",
+                "dst_dtype": "i8",
+                "cast_applied": true,
+                "shape": [96, 64],
+                "elem_count": 6144,
+                "src_bytes": 24576,
+                "dst_bytes": 6144,
+                "align_bytes": 4096,
+                "pad_before_bytes": 0,
+                "offset_bytes": 4096,
+                "end_bytes": 10240
+              },
+              {
+                "name": "layers.1.norm.weight",
+                "rule_index": 4,
+                "src_dtype": "f32",
+                "dst_dtype": "f16",
+                "cast_applied": true,
+                "shape": [192],
+                "elem_count": 192,
+                "src_bytes": 768,
+                "dst_bytes": 384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 2048,
+                "offset_bytes": 12288,
+                "end_bytes": 12672
+              },
+              {
+                "name": "lm_head.weight",
+                "rule_index": 5,
+                "src_dtype": "f32",
+                "dst_dtype": "bf16",
+                "cast_applied": true,
+                "shape": [128, 64],
+                "elem_count": 8192,
+                "src_bytes": 32768,
+                "dst_bytes": 16384,
+                "align_bytes": 4096,
+                "pad_before_bytes": 3712,
+                "offset_bytes": 16384,
+                "end_bytes": 32768
+              }
+            ]
+          }
+        ]
+      },
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_VERIFY_MISMATCH",
+        "stage": "verify",
+        "context": {
+          "check": "minimal_padding",
+          "shard_id": "shard-000",
+          "tensor": "layers.0.attn.q_proj",
+          "pad_before_bytes": 4096,
+          "align_bytes": 4096
+        }
+      }
+    },
+    {
+      "id": "R21",
+      "title": "Tail-pad-only budget overflow: last tensor end_bytes 16640 <= budget 18000, but tail_pad 3840 -> 20480 > 18000",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=18000 header=512 align=4096 end_align=4096\nassign glob:* shard=shard-000\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a.bias\", \"dtype\": \"f32\", \"shape\": [256]}, {\"name\": \"b.bias\", \"dtype\": \"f32\", \"shape\": [256]}, {\"name\": \"c.weight\", \"dtype\": \"f32\", \"shape\": [1024]}, {\"name\": \"d.bias\", \"dtype\": \"f32\", \"shape\": [64]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_BUDGET_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "shard_id": "shard-000",
+          "total_bytes": 20480,
+          "budget_bytes": 18000
+        }
+      }
+    },
+    {
+      "id": "R22",
+      "title": "Checked u64 overflow in Stage 7 per-shard src_sum accumulation (4 x f32->i8 of 2^60 elems = 2^64 src_bytes)",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\nshard shard-000 budget=18446744073709551615 header=0 align=4096 end_align=4096\nassign glob:* shard=shard-000 cast=i8\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"t0\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"t1\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"t2\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"t3\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INT_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "shard_id": "shard-000",
+          "tensor": "t3",
+          "operation": "src_sum"
+        }
+      }
+    },
+    {
+      "id": "R23",
+      "title": "Checked u64 overflow in Stage 7 global summary.total_src_bytes across two shards (2^63 + 2^63 = 2^64)",
+      "subcommand": "compile",
+      "inventory_format": "json",
+      "plan_text": "version 1\ndefault budget=18446744073709551615 header=0 align=4096 end_align=4096\nshard s0\nshard s1\nassign prefix:a shard=s0 cast=i8\nassign prefix:b shard=s1 cast=i8\n",
+      "inventory_text": "{\"schema_version\": 1, \"tensors\": [{\"name\": \"a0\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"a1\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"b0\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}, {\"name\": \"b1\", \"dtype\": \"f32\", \"shape\": [1152921504606846976]}]}\n",
+      "expected_exit_code": 1,
+      "expected_error": {
+        "code": "E_INT_OVERFLOW",
+        "stage": "layout",
+        "context": {
+          "operation": "summary_total_src_bytes"
+        }
+      }
+    }
+  ]
+}

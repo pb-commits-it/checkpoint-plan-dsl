@@ -1,0 +1,27 @@
+[package]
+name = "checkpoint-plan-dsl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "Strict deterministic offline compiler and independent verifier for checkpoint shard, cast, and byte-alignment layouts"
+publish = false
+
+[lib]
+name = "checkpoint_plan_dsl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "checkpoint-plan-dsl"
+path = "src/main.rs"
+
+[features]
+default = []
+mutants = []
+
+[dependencies]
+
+[dev-dependencies]
+
+[profile.release]
+overflow-checks = true

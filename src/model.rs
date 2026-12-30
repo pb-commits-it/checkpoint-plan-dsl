@@ -1,0 +1,700 @@
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DType {
+    F64,
+    F32,
+    Bf16,
+    F16,
+    I32,
+    I16,
+    I8,
+    U8,
+}
+
+impl DType {
+    pub const ALL: [DType; 8] = [
+        DType::F64,
+        DType::F32,
+        DType::Bf16,
+        DType::F16,
+        DType::I32,
+        DType::I16,
+        DType::I8,
+        DType::U8,
+    ];
+
+    pub const fn byte_size(self) -> u64 {
+        match self {
+            DType::F64 => 8,
+            DType::F32 | DType::I32 => 4,
+            DType::Bf16 | DType::F16 | DType::I16 => 2,
+            DType::I8 | DType::U8 => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DType::F64 => "f64",
+            DType::F32 => "f32",
+            DType::Bf16 => "bf16",
+            DType::F16 => "f16",
+            DType::I32 => "i32",
+            DType::I16 => "i16",
+            DType::I8 => "i8",
+            DType::U8 => "u8",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "f64" => Some(DType::F64),
+            "f32" => Some(DType::F32),
+            "bf16" => Some(DType::Bf16),
+            "f16" => Some(DType::F16),
+            "i32" => Some(DType::I32),
+            "i16" => Some(DType::I16),
+            "i8" => Some(DType::I8),
+            "u8" => Some(DType::U8),
+            _ => None,
+        }
+    }
+
+    /// 26 legal / 38 illegal v1 cast compatibility matrix.
+    ///
+    /// Note on cast policy: `f32`/`bf16`/`f16 -> i8` are permitted as offline
+    /// layout-reservation casts to allocate 1-byte post-training quantized weight slots
+    /// (auxiliary scale/zero-point tensor synthesis is out of scope for v1). `f64 -> i8` and
+    /// unscaled `i*/u* -> float` dequantization remain forbidden.
+    pub const fn is_legal_cast(self, dst: DType) -> bool {
+        if matches!(
+            (self, dst),
+            (DType::F64, DType::F64)
+                | (DType::F32, DType::F32)
+                | (DType::Bf16, DType::Bf16)
+                | (DType::F16, DType::F16)
+                | (DType::I32, DType::I32)
+                | (DType::I16, DType::I16)
+                | (DType::I8, DType::I8)
+                | (DType::U8, DType::U8)
+        ) {
+            return true;
+        }
+        matches!(
+            (self, dst),
+            (DType::F64, DType::F32 | DType::Bf16 | DType::F16)
+                | (
+                    DType::F32,
+                    DType::F64 | DType::Bf16 | DType::F16 | DType::I8
+                )
+                | (DType::Bf16, DType::F64 | DType::F32 | DType::I8)
+                | (DType::F16, DType::F64 | DType::F32 | DType::I8)
+                | (DType::I16, DType::I32)
+                | (DType::I8, DType::I32 | DType::I16)
+                | (DType::U8, DType::I32 | DType::I16)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderMode {
+    NameAsc,
+    SizeDescNameAsc,
+    RuleOrderNameAsc,
+}
+
+impl OrderMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OrderMode::NameAsc => "name_asc",
+            OrderMode::SizeDescNameAsc => "size_desc_name_asc",
+            OrderMode::RuleOrderNameAsc => "rule_order_name_asc",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "name_asc" => Some(OrderMode::NameAsc),
+            "size_desc_name_asc" => Some(OrderMode::SizeDescNameAsc),
+            "rule_order_name_asc" => Some(OrderMode::RuleOrderNameAsc),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryFormat {
+    Json,
+    Tsv,
+}
+
+impl InventoryFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            InventoryFormat::Json => "json",
+            InventoryFormat::Tsv => "tsv",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "json" => Some(InventoryFormat::Json),
+            "tsv" => Some(InventoryFormat::Tsv),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selector {
+    Exact(String),
+    Prefix(String),
+    Glob(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorInput {
+    pub name: String,
+    pub dtype: DType,
+    pub shape: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawTensorInput {
+    pub name: String,
+    pub dtype: String,
+    pub shape: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RawDefault {
+    pub align: Option<u64>,
+    pub end_align: Option<u64>,
+    pub header: Option<u64>,
+    pub budget: Option<u64>,
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawShard {
+    pub shard_id: String,
+    pub align: Option<u64>,
+    pub end_align: Option<u64>,
+    pub header: Option<u64>,
+    pub budget: Option<u64>,
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawRule {
+    pub rule_index: usize,
+    pub selector: Selector,
+    pub target_shard: String,
+    pub cast: Option<String>,
+    pub align: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedPlan {
+    pub default: Option<RawDefault>,
+    pub shards: Vec<RawShard>,
+    pub rules: Vec<RawRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedTensor {
+    pub name: String,
+    pub src_dtype: DType,
+    pub shape: Vec<u64>,
+    pub elem_count: u64,
+    pub src_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardConfig {
+    pub shard_id: String,
+    pub align_bytes: u64,
+    pub end_align_bytes: u64,
+    pub header_bytes: u64,
+    pub budget_bytes: u64,
+    pub order: OrderMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignRule {
+    pub rule_index: usize,
+    pub selector: Selector,
+    pub target_shard: String,
+    pub cast: Option<DType>,
+    pub align: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorPlacement {
+    pub name: String,
+    pub rule_index: usize,
+    pub src_dtype: DType,
+    pub dst_dtype: DType,
+    pub cast_applied: bool,
+    pub shape: Vec<u64>,
+    pub elem_count: u64,
+    pub src_bytes: u64,
+    pub dst_bytes: u64,
+    pub align_bytes: u64,
+    pub pad_before_bytes: u64,
+    pub offset_bytes: u64,
+    pub end_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardLayout {
+    pub shard_index: usize,
+    pub shard_id: String,
+    pub order: OrderMode,
+    pub align_bytes: u64,
+    pub end_align_bytes: u64,
+    pub header_bytes: u64,
+    pub budget_bytes: u64,
+    pub tensor_count: u64,
+    pub src_bytes: u64,
+    pub payload_bytes: u64,
+    pub tail_pad_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_bytes: u64,
+    pub budget_headroom_bytes: u64,
+    pub tensors: Vec<TensorPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanSummary {
+    pub shard_count: u64,
+    pub tensor_count: u64,
+    pub total_src_bytes: u64,
+    pub total_dst_bytes: u64,
+    pub total_header_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_plan_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledPlan {
+    pub schema_version: u32,
+    pub summary: PlanSummary,
+    pub shards: Vec<ShardLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyReceipt {
+    pub schema_version: u32,
+    pub status: String,
+    pub verified_shards: u64,
+    pub verified_tensors: u64,
+    pub total_plan_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    CliUsage,
+    IoError,
+    LimitExceeded,
+    PlanSyntax,
+    UnsupportedVersion,
+    InventorySyntax,
+    CompiledJsonSyntax,
+    DuplicateShard,
+    InvalidAlign,
+    InvalidHeader,
+    InvalidBudget,
+    MissingBudget,
+    InvalidOrder,
+    InvalidDtype,
+    UnknownShard,
+    AlignWeakensShard,
+    EmptyInventory,
+    DuplicateTensor,
+    InvalidShape,
+    UnknownTensor,
+    BijectionDuplicateMatch,
+    BijectionDroppedTensor,
+    UnusedRule,
+    EmptyShard,
+    IllegalCast,
+    IntOverflow,
+    BudgetOverflow,
+    VerifyMismatch,
+}
+
+impl ErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::CliUsage => "E_CLI_USAGE",
+            ErrorCode::IoError => "E_IO_ERROR",
+            ErrorCode::LimitExceeded => "E_LIMIT_EXCEEDED",
+            ErrorCode::PlanSyntax => "E_PLAN_SYNTAX",
+            ErrorCode::UnsupportedVersion => "E_UNSUPPORTED_VERSION",
+            ErrorCode::InventorySyntax => "E_INVENTORY_SYNTAX",
+            ErrorCode::CompiledJsonSyntax => "E_COMPILED_JSON_SYNTAX",
+            ErrorCode::DuplicateShard => "E_DUPLICATE_SHARD",
+            ErrorCode::InvalidAlign => "E_INVALID_ALIGN",
+            ErrorCode::InvalidHeader => "E_INVALID_HEADER",
+            ErrorCode::InvalidBudget => "E_INVALID_BUDGET",
+            ErrorCode::MissingBudget => "E_MISSING_BUDGET",
+            ErrorCode::InvalidOrder => "E_INVALID_ORDER",
+            ErrorCode::InvalidDtype => "E_INVALID_DTYPE",
+            ErrorCode::UnknownShard => "E_UNKNOWN_SHARD",
+            ErrorCode::AlignWeakensShard => "E_ALIGN_WEAKENS_SHARD",
+            ErrorCode::EmptyInventory => "E_EMPTY_INVENTORY",
+            ErrorCode::DuplicateTensor => "E_DUPLICATE_TENSOR",
+            ErrorCode::InvalidShape => "E_INVALID_SHAPE",
+            ErrorCode::UnknownTensor => "E_UNKNOWN_TENSOR",
+            ErrorCode::BijectionDuplicateMatch => "E_BIJECTION_DUPLICATE_MATCH",
+            ErrorCode::BijectionDroppedTensor => "E_BIJECTION_DROPPED_TENSOR",
+            ErrorCode::UnusedRule => "E_UNUSED_RULE",
+            ErrorCode::EmptyShard => "E_EMPTY_SHARD",
+            ErrorCode::IllegalCast => "E_ILLEGAL_CAST",
+            ErrorCode::IntOverflow => "E_INT_OVERFLOW",
+            ErrorCode::BudgetOverflow => "E_BUDGET_OVERFLOW",
+            ErrorCode::VerifyMismatch => "E_VERIFY_MISMATCH",
+        }
+    }
+
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            ErrorCode::CliUsage
+            | ErrorCode::IoError
+            | ErrorCode::LimitExceeded
+            | ErrorCode::PlanSyntax
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::InventorySyntax
+            | ErrorCode::CompiledJsonSyntax => 2,
+            ErrorCode::DuplicateShard
+            | ErrorCode::InvalidAlign
+            | ErrorCode::InvalidHeader
+            | ErrorCode::InvalidBudget
+            | ErrorCode::MissingBudget
+            | ErrorCode::InvalidOrder
+            | ErrorCode::InvalidDtype
+            | ErrorCode::UnknownShard
+            | ErrorCode::AlignWeakensShard
+            | ErrorCode::EmptyInventory
+            | ErrorCode::DuplicateTensor
+            | ErrorCode::InvalidShape
+            | ErrorCode::UnknownTensor
+            | ErrorCode::BijectionDuplicateMatch
+            | ErrorCode::BijectionDroppedTensor
+            | ErrorCode::UnusedRule
+            | ErrorCode::EmptyShard
+            | ErrorCode::IllegalCast
+            | ErrorCode::IntOverflow
+            | ErrorCode::BudgetOverflow
+            | ErrorCode::VerifyMismatch => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorStage {
+    Cli,
+    IoLimits,
+    ParsePlan,
+    ParseInventory,
+    ParseCompiled,
+    ValidateDefs,
+    Bijection,
+    Cast,
+    Layout,
+    Emit,
+    Verify,
+}
+
+impl ErrorStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorStage::Cli => "cli",
+            ErrorStage::IoLimits => "io_limits",
+            ErrorStage::ParsePlan => "parse_plan",
+            ErrorStage::ParseInventory => "parse_inventory",
+            ErrorStage::ParseCompiled => "parse_compiled",
+            ErrorStage::ValidateDefs => "validate_defs",
+            ErrorStage::Bijection => "bijection",
+            ErrorStage::Cast => "cast",
+            ErrorStage::Layout => "layout",
+            ErrorStage::Emit => "emit",
+            ErrorStage::Verify => "verify",
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_CLI_USAGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliUsageReason {
+    MissingSubcommand,
+    UnknownSubcommand,
+    MissingFlag,
+    UnknownFlag,
+    DuplicateFlag,
+    DualStdin,
+    MissingInventoryFormat,
+    InvalidInventoryFormat,
+    ExtraPositional,
+}
+
+impl CliUsageReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CliUsageReason::MissingSubcommand => "missing_subcommand",
+            CliUsageReason::UnknownSubcommand => "unknown_subcommand",
+            CliUsageReason::MissingFlag => "missing_flag",
+            CliUsageReason::UnknownFlag => "unknown_flag",
+            CliUsageReason::DuplicateFlag => "duplicate_flag",
+            CliUsageReason::DualStdin => "dual_stdin",
+            CliUsageReason::MissingInventoryFormat => "missing_inventory_format",
+            CliUsageReason::InvalidInventoryFormat => "invalid_inventory_format",
+            CliUsageReason::ExtraPositional => "extra_positional",
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_IO_ERROR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoErrorReason {
+    NulInPath,
+    NotRegularFile,
+    SameAsInput,
+    OpenFailed,
+    ReadFailed,
+    WriteFailed,
+    RenameFailed,
+}
+
+impl IoErrorReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            IoErrorReason::NulInPath => "nul_in_path",
+            IoErrorReason::NotRegularFile => "not_regular_file",
+            IoErrorReason::SameAsInput => "same_as_input",
+            IoErrorReason::OpenFailed => "open_failed",
+            IoErrorReason::ReadFailed => "read_failed",
+            IoErrorReason::WriteFailed => "write_failed",
+            IoErrorReason::RenameFailed => "rename_failed",
+        }
+    }
+}
+
+/// Closed `resource` enum for `E_LIMIT_EXCEEDED`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitResource {
+    PlanBytes,
+    PlanLines,
+    InventoryBytes,
+    CompiledBytes,
+    JsonDepth,
+    JsonNodes,
+    JsonObjectKeys,
+    Shards,
+    Rules,
+    GlobRules,
+    Tensors,
+}
+
+impl LimitResource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LimitResource::PlanBytes => "plan_bytes",
+            LimitResource::PlanLines => "plan_lines",
+            LimitResource::InventoryBytes => "inventory_bytes",
+            LimitResource::CompiledBytes => "compiled_bytes",
+            LimitResource::JsonDepth => "json_depth",
+            LimitResource::JsonNodes => "json_nodes",
+            LimitResource::JsonObjectKeys => "json_object_keys",
+            LimitResource::Shards => "shards",
+            LimitResource::Rules => "rules",
+            LimitResource::GlobRules => "glob_rules",
+            LimitResource::Tensors => "tensors",
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_PLAN_SYNTAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanSyntaxReason {
+    InvalidByte,
+    InvalidSectionOrder,
+    DuplicateKey,
+    UnknownKey,
+    MissingRequiredKey,
+    InvalidInteger,
+    InvalidIdentifier,
+    TooManyWildcards,
+    UnexpectedEof,
+    UnexpectedToken,
+}
+
+impl PlanSyntaxReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PlanSyntaxReason::InvalidByte => "invalid_byte",
+            PlanSyntaxReason::InvalidSectionOrder => "invalid_section_order",
+            PlanSyntaxReason::DuplicateKey => "duplicate_key",
+            PlanSyntaxReason::UnknownKey => "unknown_key",
+            PlanSyntaxReason::MissingRequiredKey => "missing_required_key",
+            PlanSyntaxReason::InvalidInteger => "invalid_integer",
+            PlanSyntaxReason::InvalidIdentifier => "invalid_identifier",
+            PlanSyntaxReason::TooManyWildcards => "too_many_wildcards",
+            PlanSyntaxReason::UnexpectedEof => "unexpected_eof",
+            PlanSyntaxReason::UnexpectedToken => "unexpected_token",
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_INVENTORY_SYNTAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventorySyntaxReason {
+    InvalidUtf8,
+    InvalidJson,
+    DuplicateKey,
+    UnknownKey,
+    MissingKey,
+    InvalidType,
+    InvalidInteger,
+    InvalidIdentifier,
+    InvalidByte,
+    InvalidHeader,
+    InvalidColumns,
+}
+
+impl InventorySyntaxReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            InventorySyntaxReason::InvalidUtf8 => "invalid_utf8",
+            InventorySyntaxReason::InvalidJson => "invalid_json",
+            InventorySyntaxReason::DuplicateKey => "duplicate_key",
+            InventorySyntaxReason::UnknownKey => "unknown_key",
+            InventorySyntaxReason::MissingKey => "missing_key",
+            InventorySyntaxReason::InvalidType => "invalid_type",
+            InventorySyntaxReason::InvalidInteger => "invalid_integer",
+            InventorySyntaxReason::InvalidIdentifier => "invalid_identifier",
+            InventorySyntaxReason::InvalidByte => "invalid_byte",
+            InventorySyntaxReason::InvalidHeader => "invalid_header",
+            InventorySyntaxReason::InvalidColumns => "invalid_columns",
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_COMPILED_JSON_SYNTAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompiledJsonSyntaxReason {
+    InvalidUtf8,
+    InvalidJson,
+    DuplicateKey,
+    UnknownKey,
+    MissingKey,
+    InvalidType,
+    InvalidInteger,
+    InvalidIdentifier,
+}
+
+impl CompiledJsonSyntaxReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CompiledJsonSyntaxReason::InvalidUtf8 => "invalid_utf8",
+            CompiledJsonSyntaxReason::InvalidJson => "invalid_json",
+            CompiledJsonSyntaxReason::DuplicateKey => "duplicate_key",
+            CompiledJsonSyntaxReason::UnknownKey => "unknown_key",
+            CompiledJsonSyntaxReason::MissingKey => "missing_key",
+            CompiledJsonSyntaxReason::InvalidType => "invalid_type",
+            CompiledJsonSyntaxReason::InvalidInteger => "invalid_integer",
+            CompiledJsonSyntaxReason::InvalidIdentifier => "invalid_identifier",
+        }
+    }
+}
+
+/// Closed `check` enum for `E_VERIFY_MISMATCH` (`O1..O12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyCheck {
+    SchemaShardSet,
+    Bijection,
+    RuleMatch,
+    CastLegality,
+    TensorSizing,
+    AlignFloor,
+    IntraShardOrder,
+    Alignment,
+    MinimalPadding,
+    ContiguousPartition,
+    ShardConservation,
+    SummaryConservation,
+}
+
+impl VerifyCheck {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            VerifyCheck::SchemaShardSet => "schema_shard_set",
+            VerifyCheck::Bijection => "bijection",
+            VerifyCheck::RuleMatch => "rule_match",
+            VerifyCheck::CastLegality => "cast_legality",
+            VerifyCheck::TensorSizing => "tensor_sizing",
+            VerifyCheck::AlignFloor => "align_floor",
+            VerifyCheck::IntraShardOrder => "intra_shard_order",
+            VerifyCheck::Alignment => "alignment",
+            VerifyCheck::MinimalPadding => "minimal_padding",
+            VerifyCheck::ContiguousPartition => "contiguous_partition",
+            VerifyCheck::ShardConservation => "shard_conservation",
+            VerifyCheck::SummaryConservation => "summary_conservation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextValue {
+    Str(String),
+    U64(u64),
+    U64List(Vec<u64>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub code: ErrorCode,
+    pub stage: ErrorStage,
+    pub message: String,
+    pub context: Vec<(&'static str, ContextValue)>,
+}
+
+impl CompileError {
+    pub fn new(
+        code: ErrorCode,
+        stage: ErrorStage,
+        message: impl Into<String>,
+        context: Vec<(&'static str, ContextValue)>,
+    ) -> Self {
+        Self {
+            code,
+            stage,
+            message: message.into(),
+            context,
+        }
+    }
+
+    pub const fn exit_code(&self) -> u8 {
+        self.code.exit_code()
+    }
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} ({}): {}",
+            self.code.as_str(),
+            self.stage.as_str(),
+            self.message
+        )
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+#[cfg(feature = "mutants")]
+pub(crate) fn is_mutant(tag: &str) -> bool {
+    std::env::var("CPD_TEST_MUTANT").ok().as_deref() == Some(tag)
+}

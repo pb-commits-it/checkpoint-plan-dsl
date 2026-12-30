@@ -1,0 +1,617 @@
+#![forbid(unsafe_code)]
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use checkpoint_plan_dsl::limits::{
+    read_bounded, BoundedReadError, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES,
+};
+use checkpoint_plan_dsl::{
+    compile_plan_bytes, render_error_json, render_plan_json, render_verify_receipt_json,
+    truncate_error_echo, verify_compiled_plan_bytes, CliUsageReason, CompileError, ContextValue,
+    ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
+};
+
+enum CommandMode {
+    Compile {
+        plan: OsString,
+        inventory: OsString,
+        inventory_format: InventoryFormat,
+        output: Option<OsString>,
+    },
+    Verify {
+        plan: OsString,
+        inventory: OsString,
+        compiled: OsString,
+        inventory_format: InventoryFormat,
+    },
+}
+
+fn cli_err(reason: CliUsageReason, flag: Option<&str>, msg: impl Into<String>) -> CompileError {
+    let mut ctx = vec![("reason", ContextValue::Str(reason.as_str().to_string()))];
+    if let Some(f) = flag {
+        ctx.push((
+            "flag",
+            ContextValue::Str(truncate_error_echo(f).into_owned()),
+        ));
+    }
+    CompileError::new(ErrorCode::CliUsage, ErrorStage::Cli, msg, ctx)
+}
+
+fn io_err(
+    stage: ErrorStage,
+    path: &str,
+    reason: IoErrorReason,
+    msg: impl Into<String>,
+) -> CompileError {
+    CompileError::new(
+        ErrorCode::IoError,
+        stage,
+        msg,
+        vec![
+            ("path", ContextValue::Str(path.to_string())),
+            ("reason", ContextValue::Str(reason.as_str().to_string())),
+        ],
+    )
+}
+
+fn is_stdin_arg(arg: &OsStr) -> bool {
+    arg.as_encoded_bytes() == b"-"
+}
+
+fn infer_inventory_format(path: &OsStr) -> Option<InventoryFormat> {
+    if is_stdin_arg(path) {
+        return None;
+    }
+    let bytes = path.as_encoded_bytes();
+    if bytes.ends_with(b".json") {
+        Some(InventoryFormat::Json)
+    } else if bytes.ends_with(b".tsv") {
+        Some(InventoryFormat::Tsv)
+    } else {
+        None
+    }
+}
+
+fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
+    if args.is_empty() {
+        return Err(cli_err(
+            CliUsageReason::MissingSubcommand,
+            None,
+            "missing subcommand; expected 'compile' or 'verify'",
+        ));
+    }
+
+    let sub = args[0].to_str().ok_or_else(|| {
+        cli_err(
+            CliUsageReason::UnknownSubcommand,
+            None,
+            "non-UTF-8 subcommand",
+        )
+    })?;
+    let is_verify = match sub {
+        "compile" => false,
+        "verify" => true,
+        other => {
+            let shown = truncate_error_echo(other);
+            return Err(cli_err(
+                CliUsageReason::UnknownSubcommand,
+                None,
+                format!("unknown subcommand '{shown}'; expected 'compile' or 'verify'"),
+            ));
+        }
+    };
+
+    let mut plan: Option<OsString> = None;
+    let mut inventory: Option<OsString> = None;
+    let mut compiled: Option<OsString> = None;
+    let mut inv_format_raw: Option<OsString> = None;
+    let mut output: Option<OsString> = None;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let tok = &args[i];
+        let Some(flag_str) = tok.to_str() else {
+            if tok.as_encoded_bytes().starts_with(b"-") {
+                let lossy = tok.to_string_lossy();
+                let shown = truncate_error_echo(&lossy);
+                return Err(cli_err(
+                    CliUsageReason::UnknownFlag,
+                    Some(&shown),
+                    format!("non-UTF-8 flag '{shown}'"),
+                ));
+            }
+            return Err(cli_err(
+                CliUsageReason::ExtraPositional,
+                None,
+                "unexpected non-UTF-8 positional argument",
+            ));
+        };
+
+        if !flag_str.starts_with('-') || flag_str == "-" {
+            let shown = truncate_error_echo(flag_str);
+            return Err(cli_err(
+                CliUsageReason::ExtraPositional,
+                None,
+                format!("unexpected positional argument '{shown}'"),
+            ));
+        }
+
+        let target: &mut Option<OsString> = match (is_verify, flag_str) {
+            (_, "--plan") => &mut plan,
+            (_, "--inventory") => &mut inventory,
+            (_, "--inventory-format") => &mut inv_format_raw,
+            (false, "-o") => &mut output,
+            (true, "--compiled") => &mut compiled,
+            _ => {
+                let shown = truncate_error_echo(flag_str);
+                return Err(cli_err(
+                    CliUsageReason::UnknownFlag,
+                    Some(&shown),
+                    format!("unknown flag '{shown}'"),
+                ));
+            }
+        };
+
+        if target.is_some() {
+            return Err(cli_err(
+                CliUsageReason::DuplicateFlag,
+                Some(flag_str),
+                format!("duplicate flag '{flag_str}'"),
+            ));
+        }
+        i += 1;
+        if i >= args.len() {
+            return Err(cli_err(
+                CliUsageReason::MissingFlag,
+                Some(flag_str),
+                format!("missing value for flag '{flag_str}'"),
+            ));
+        }
+        *target = Some(args[i].clone());
+        i += 1;
+    }
+
+    let plan = plan.ok_or_else(|| {
+        cli_err(
+            CliUsageReason::MissingFlag,
+            Some("--plan"),
+            "missing required flag '--plan'",
+        )
+    })?;
+    let inventory = inventory.ok_or_else(|| {
+        cli_err(
+            CliUsageReason::MissingFlag,
+            Some("--inventory"),
+            "missing required flag '--inventory'",
+        )
+    })?;
+    if is_verify && compiled.is_none() {
+        return Err(cli_err(
+            CliUsageReason::MissingFlag,
+            Some("--compiled"),
+            "missing required flag '--compiled'",
+        ));
+    }
+
+    // Dual stdin check (at most one input flag may be '-')
+    let mut stdin_count = 0usize;
+    if is_stdin_arg(&plan) {
+        stdin_count += 1;
+    }
+    if is_stdin_arg(&inventory) {
+        stdin_count += 1;
+    }
+    if let Some(ref c) = compiled {
+        if is_stdin_arg(c) {
+            stdin_count += 1;
+        }
+    }
+    if stdin_count >= 2 {
+        return Err(cli_err(
+            CliUsageReason::DualStdin,
+            None,
+            "at most one input flag may read from stdin ('-')",
+        ));
+    }
+
+    let inventory_format = match inv_format_raw {
+        Some(raw) => {
+            let s = raw.to_str().ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::InvalidInventoryFormat,
+                    Some("--inventory-format"),
+                    "non-UTF-8 --inventory-format value",
+                )
+            })?;
+            InventoryFormat::parse_str(s).ok_or_else(|| {
+                let shown = truncate_error_echo(s);
+                cli_err(
+                    CliUsageReason::InvalidInventoryFormat,
+                    Some("--inventory-format"),
+                    format!("invalid --inventory-format '{shown}'; expected 'json' or 'tsv'"),
+                )
+            })?
+        }
+        None => infer_inventory_format(&inventory).ok_or_else(|| {
+            cli_err(
+                CliUsageReason::MissingInventoryFormat,
+                Some("--inventory-format"),
+                "could not infer inventory format; specify '--inventory-format <json|tsv>'",
+            )
+        })?,
+    };
+
+    if is_verify {
+        Ok(CommandMode::Verify {
+            plan,
+            inventory,
+            compiled: compiled.unwrap(),
+            inventory_format,
+        })
+    } else {
+        Ok(CommandMode::Compile {
+            plan,
+            inventory,
+            inventory_format,
+            output,
+        })
+    }
+}
+
+fn read_input_bounded(
+    arg: &OsStr,
+    cap: usize,
+    resource: LimitResource,
+) -> Result<Vec<u8>, CompileError> {
+    let display_path = arg.to_string_lossy().into_owned();
+    if is_stdin_arg(arg) {
+        let stdin = io::stdin();
+        let locked = stdin.lock();
+        return read_bounded(locked, cap).map_err(|e| match e {
+            BoundedReadError::Io(err) => io_err(
+                ErrorStage::IoLimits,
+                "-",
+                IoErrorReason::ReadFailed,
+                format!("failed reading stdin: {err}"),
+            ),
+            BoundedReadError::LimitExceeded => CompileError::new(
+                ErrorCode::LimitExceeded,
+                ErrorStage::IoLimits,
+                format!("stdin exceeded {} limit of {}", resource.as_str(), cap),
+                vec![
+                    ("resource", ContextValue::Str(resource.as_str().to_string())),
+                    ("limit", ContextValue::U64(cap as u64)),
+                ],
+            ),
+        });
+    }
+
+    if arg.as_encoded_bytes().contains(&0) {
+        return Err(io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::NulInPath,
+            "path contains embedded NUL byte",
+        ));
+    }
+
+    let path = Path::new(arg);
+    // Inspect metadata BEFORE File::open so FIFOs/named pipes fail immediately without blocking.
+    let meta_before = fs::metadata(path).map_err(|err| {
+        io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::OpenFailed,
+            format!("failed to stat '{display_path}': {err}"),
+        )
+    })?;
+    if !meta_before.is_file() {
+        return Err(io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::NotRegularFile,
+            format!("input '{display_path}' is not a regular file"),
+        ));
+    }
+
+    let file = File::open(path).map_err(|err| {
+        io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::OpenFailed,
+            format!("failed to open '{display_path}': {err}"),
+        )
+    })?;
+
+    // Re-verify opened handle to prevent TOCTOU swaps.
+    let meta_after = file.metadata().map_err(|err| {
+        io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::OpenFailed,
+            format!("failed to inspect opened file '{display_path}': {err}"),
+        )
+    })?;
+    if !meta_after.is_file() {
+        return Err(io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::NotRegularFile,
+            format!("opened handle '{display_path}' is not a regular file"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta_before.dev() != meta_after.dev() || meta_before.ino() != meta_after.ino() {
+            return Err(io_err(
+                ErrorStage::IoLimits,
+                &display_path,
+                IoErrorReason::NotRegularFile,
+                format!("input '{display_path}' changed between stat and open"),
+            ));
+        }
+    }
+
+    read_bounded(file, cap).map_err(|e| match e {
+        BoundedReadError::Io(err) => io_err(
+            ErrorStage::IoLimits,
+            &display_path,
+            IoErrorReason::ReadFailed,
+            format!("failed reading '{display_path}': {err}"),
+        ),
+        BoundedReadError::LimitExceeded => CompileError::new(
+            ErrorCode::LimitExceeded,
+            ErrorStage::IoLimits,
+            format!(
+                "file '{display_path}' exceeded {} limit of {}",
+                resource.as_str(),
+                cap
+            ),
+            vec![
+                ("resource", ContextValue::Str(resource.as_str().to_string())),
+                ("limit", ContextValue::U64(cap as u64)),
+            ],
+        ),
+    })
+}
+
+fn same_file_path(out_path: &Path, input_arg: &OsStr) -> bool {
+    if is_stdin_arg(input_arg) {
+        return false;
+    }
+    let in_path = Path::new(input_arg);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(m_out), Ok(m_in)) = (fs::metadata(out_path), fs::metadata(in_path)) {
+            if m_out.dev() == m_in.dev() && m_out.ino() == m_in.ino() {
+                return true;
+            }
+        }
+    }
+
+    if let (Ok(c_out), Ok(c_in)) = (fs::canonicalize(out_path), fs::canonicalize(in_path)) {
+        if c_out == c_in {
+            return true;
+        }
+    }
+
+    // Handle case where out_path does not yet exist but canonical parent + filename matches
+    if let (Some(fname), Ok(c_in)) = (out_path.file_name(), fs::canonicalize(in_path)) {
+        let parent = match out_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        if let Ok(c_parent) = fs::canonicalize(parent) {
+            if c_parent.join(fname) == c_in {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn write_output_atomic(
+    out_arg: &OsStr,
+    inputs: &[&OsStr],
+    content: &[u8],
+) -> Result<(), CompileError> {
+    let display_path = out_arg.to_string_lossy().into_owned();
+    if out_arg.as_encoded_bytes().contains(&0) {
+        return Err(io_err(
+            ErrorStage::Emit,
+            &display_path,
+            IoErrorReason::NulInPath,
+            "output path contains embedded NUL byte",
+        ));
+    }
+
+    let out_path = Path::new(out_arg);
+    if out_path.file_name().is_none() {
+        return Err(io_err(
+            ErrorStage::Emit,
+            &display_path,
+            IoErrorReason::NotRegularFile,
+            format!("output path '{display_path}' is not a regular file path"),
+        ));
+    }
+
+    if let Ok(meta) = fs::metadata(out_path) {
+        if !meta.is_file() {
+            return Err(io_err(
+                ErrorStage::Emit,
+                &display_path,
+                IoErrorReason::NotRegularFile,
+                format!("output path '{display_path}' is not a regular file"),
+            ));
+        }
+    }
+
+    for &inp in inputs {
+        if same_file_path(out_path, inp) {
+            return Err(io_err(
+                ErrorStage::Emit,
+                &display_path,
+                IoErrorReason::SameAsInput,
+                format!("output path '{display_path}' resolves to an input file"),
+            ));
+        }
+    }
+
+    let parent: PathBuf = match out_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+
+    let pid = std::process::id();
+    let mut created: Option<(PathBuf, File)> = None;
+    for attempt in 0u32..256 {
+        let candidate = parent.join(format!(".checkpoint-plan-dsl.{pid}.{attempt}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(io_err(
+                    ErrorStage::Emit,
+                    &display_path,
+                    IoErrorReason::WriteFailed,
+                    format!("failed creating temp file for '{display_path}': {err}"),
+                ));
+            }
+        }
+    }
+
+    let Some((tmp_path, mut tmp_file)) = created else {
+        return Err(io_err(
+            ErrorStage::Emit,
+            &display_path,
+            IoErrorReason::WriteFailed,
+            format!("could not allocate unique temp file for '{display_path}'"),
+        ));
+    };
+
+    if let Err(err) = tmp_file.write_all(content).and_then(|()| tmp_file.flush()) {
+        drop(tmp_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io_err(
+            ErrorStage::Emit,
+            &display_path,
+            IoErrorReason::WriteFailed,
+            format!("failed writing temp output for '{display_path}': {err}"),
+        ));
+    }
+    drop(tmp_file);
+
+    if let Err(err) = fs::rename(&tmp_path, out_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io_err(
+            ErrorStage::Emit,
+            &display_path,
+            IoErrorReason::RenameFailed,
+            format!("failed atomically renaming temp output to '{display_path}': {err}"),
+        ));
+    }
+
+    Ok(())
+}
+
+fn write_stdout_explicit(bytes: &[u8]) -> Result<(), CompileError> {
+    let stdout = io::stdout();
+    let mut locked = stdout.lock();
+    locked
+        .write_all(bytes)
+        .and_then(|()| locked.flush())
+        .map_err(|err| {
+            io_err(
+                ErrorStage::Emit,
+                "<stdout>",
+                IoErrorReason::WriteFailed,
+                format!("failed writing stdout: {err}"),
+            )
+        })
+}
+
+fn run() -> Result<(), CompileError> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mode = parse_cli(&args)?;
+
+    match mode {
+        CommandMode::Compile {
+            plan,
+            inventory,
+            inventory_format,
+            output,
+        } => {
+            let plan_bytes = read_input_bounded(&plan, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled = compile_plan_bytes(&plan_bytes, &inv_bytes, inventory_format)?;
+            let rendered = render_plan_json(&compiled);
+            if let Some(out_arg) = output {
+                write_output_atomic(
+                    &out_arg,
+                    &[plan.as_os_str(), inventory.as_os_str()],
+                    rendered.as_bytes(),
+                )?;
+            } else {
+                write_stdout_explicit(rendered.as_bytes())?;
+            }
+            Ok(())
+        }
+        CommandMode::Verify {
+            plan,
+            inventory,
+            compiled,
+            inventory_format,
+        } => {
+            let plan_bytes = read_input_bounded(&plan, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled_bytes =
+                read_input_bounded(&compiled, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+            let receipt = verify_compiled_plan_bytes(
+                &plan_bytes,
+                &inv_bytes,
+                inventory_format,
+                &compiled_bytes,
+            )?;
+            let rendered = render_verify_receipt_json(&receipt);
+            write_stdout_explicit(rendered.as_bytes())?;
+            Ok(())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let json = render_error_json(&err);
+            let stderr = io::stderr();
+            let mut locked = stderr.lock();
+            let _ = locked.write_all(json.as_bytes());
+            let _ = locked.flush();
+            ExitCode::from(err.exit_code())
+        }
+    }
+}
