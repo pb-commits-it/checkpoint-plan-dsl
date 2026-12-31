@@ -2,7 +2,7 @@
 
 Strict, deterministic, offline Rust compiler and independent layout verifier for checkpoint shard, cast, and byte-alignment planning.
 
-- **Edition:** Rust 2021 (`rust-version = "1.80"`)
+- **Edition:** Rust 2021 (`rust-version = "1.85"`, oldest verified offline Rust toolchain; raised from `1.80` in `v0.1.0`)
 - **Zero external crates:** `[dependencies]` and `[dev-dependencies]` are empty (`std` only)
 - **Memory safety:** `#![forbid(unsafe_code)]` in library and binary crate roots
 - **Checked arithmetic:** Checked 64-bit layout math (`u64::checked_add`/`checked_mul`) and `[profile.release] overflow-checks = true`; independent `u128` verifier oracle

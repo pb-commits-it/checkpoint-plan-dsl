@@ -10,9 +10,11 @@ use checkpoint_plan_dsl::limits::{
     read_bounded, BoundedReadError, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES,
 };
 use checkpoint_plan_dsl::{
-    compile_plan_bytes, render_error_json, render_plan_json, render_verify_receipt_json,
-    truncate_error_echo, verify_compiled_plan_bytes, CliUsageReason, CompileError, ContextValue,
-    ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
+    compile_plan_bytes, compile_reshard_bytes, render_error_json, render_plan_json,
+    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_verify_receipt_json, truncate_error_echo, verify_compiled_plan_bytes,
+    verify_compiled_reshard_bytes, CliUsageReason, CompileError, ContextValue, ErrorCode,
+    ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
 };
 
 enum CommandMode {
@@ -24,6 +26,18 @@ enum CommandMode {
     },
     Verify {
         plan: OsString,
+        inventory: OsString,
+        compiled: OsString,
+        inventory_format: InventoryFormat,
+    },
+    Reshard {
+        spec: OsString,
+        inventory: OsString,
+        inventory_format: InventoryFormat,
+        output: Option<OsString>,
+    },
+    VerifyReshard {
+        spec: OsString,
         inventory: OsString,
         compiled: OsString,
         inventory_format: InventoryFormat,
@@ -76,12 +90,64 @@ fn infer_inventory_format(path: &OsStr) -> Option<InventoryFormat> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    Compile,
+    Verify,
+    Reshard,
+    VerifyReshard,
+}
+
+fn resolve_inventory_format(
+    inv_format_raw: Option<OsString>,
+    inventory: &OsStr,
+) -> Result<InventoryFormat, CompileError> {
+    match inv_format_raw {
+        Some(raw) => {
+            let s = raw.to_str().ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::InvalidInventoryFormat,
+                    Some("--inventory-format"),
+                    "non-UTF-8 --inventory-format value",
+                )
+            })?;
+            InventoryFormat::parse_str(s).ok_or_else(|| {
+                let shown = truncate_error_echo(s);
+                cli_err(
+                    CliUsageReason::InvalidInventoryFormat,
+                    Some("--inventory-format"),
+                    format!("invalid --inventory-format '{shown}'; expected 'json' or 'tsv'"),
+                )
+            })
+        }
+        None => infer_inventory_format(inventory).ok_or_else(|| {
+            cli_err(
+                CliUsageReason::MissingInventoryFormat,
+                Some("--inventory-format"),
+                "could not infer inventory format; specify '--inventory-format <json|tsv>'",
+            )
+        }),
+    }
+}
+
+fn check_single_stdin(inputs: &[&OsStr]) -> Result<(), CompileError> {
+    let stdin_count = inputs.iter().filter(|&&a| is_stdin_arg(a)).count();
+    if stdin_count >= 2 {
+        return Err(cli_err(
+            CliUsageReason::DualStdin,
+            None,
+            "at most one input flag may read from stdin ('-')",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
     if args.is_empty() {
         return Err(cli_err(
             CliUsageReason::MissingSubcommand,
             None,
-            "missing subcommand; expected 'compile' or 'verify'",
+            "missing subcommand; expected 'compile', 'verify', 'reshard', or 'verify-reshard'",
         ));
     }
 
@@ -92,20 +158,25 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             "non-UTF-8 subcommand",
         )
     })?;
-    let is_verify = match sub {
-        "compile" => false,
-        "verify" => true,
+    let subcmd = match sub {
+        "compile" => Subcommand::Compile,
+        "verify" => Subcommand::Verify,
+        "reshard" => Subcommand::Reshard,
+        "verify-reshard" => Subcommand::VerifyReshard,
         other => {
             let shown = truncate_error_echo(other);
             return Err(cli_err(
                 CliUsageReason::UnknownSubcommand,
                 None,
-                format!("unknown subcommand '{shown}'; expected 'compile' or 'verify'"),
+                format!(
+                    "unknown subcommand '{shown}'; expected 'compile', 'verify', 'reshard', or 'verify-reshard'"
+                ),
             ));
         }
     };
 
     let mut plan: Option<OsString> = None;
+    let mut spec: Option<OsString> = None;
     let mut inventory: Option<OsString> = None;
     let mut compiled: Option<OsString> = None;
     let mut inv_format_raw: Option<OsString> = None;
@@ -140,12 +211,13 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             ));
         }
 
-        let target: &mut Option<OsString> = match (is_verify, flag_str) {
-            (_, "--plan") => &mut plan,
+        let target: &mut Option<OsString> = match (subcmd, flag_str) {
+            (Subcommand::Compile | Subcommand::Verify, "--plan") => &mut plan,
+            (Subcommand::Reshard | Subcommand::VerifyReshard, "--spec") => &mut spec,
             (_, "--inventory") => &mut inventory,
             (_, "--inventory-format") => &mut inv_format_raw,
-            (false, "-o") => &mut output,
-            (true, "--compiled") => &mut compiled,
+            (Subcommand::Compile | Subcommand::Reshard, "-o") => &mut output,
+            (Subcommand::Verify | Subcommand::VerifyReshard, "--compiled") => &mut compiled,
             _ => {
                 let shown = truncate_error_echo(flag_str);
                 return Err(cli_err(
@@ -175,90 +247,125 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         i += 1;
     }
 
-    let plan = plan.ok_or_else(|| {
-        cli_err(
-            CliUsageReason::MissingFlag,
-            Some("--plan"),
-            "missing required flag '--plan'",
-        )
-    })?;
-    let inventory = inventory.ok_or_else(|| {
-        cli_err(
-            CliUsageReason::MissingFlag,
-            Some("--inventory"),
-            "missing required flag '--inventory'",
-        )
-    })?;
-    if is_verify && compiled.is_none() {
-        return Err(cli_err(
-            CliUsageReason::MissingFlag,
-            Some("--compiled"),
-            "missing required flag '--compiled'",
-        ));
-    }
-
-    // Dual stdin check (at most one input flag may be '-')
-    let mut stdin_count = 0usize;
-    if is_stdin_arg(&plan) {
-        stdin_count += 1;
-    }
-    if is_stdin_arg(&inventory) {
-        stdin_count += 1;
-    }
-    if let Some(ref c) = compiled {
-        if is_stdin_arg(c) {
-            stdin_count += 1;
-        }
-    }
-    if stdin_count >= 2 {
-        return Err(cli_err(
-            CliUsageReason::DualStdin,
-            None,
-            "at most one input flag may read from stdin ('-')",
-        ));
-    }
-
-    let inventory_format = match inv_format_raw {
-        Some(raw) => {
-            let s = raw.to_str().ok_or_else(|| {
+    match subcmd {
+        Subcommand::Compile => {
+            let plan = plan.ok_or_else(|| {
                 cli_err(
-                    CliUsageReason::InvalidInventoryFormat,
-                    Some("--inventory-format"),
-                    "non-UTF-8 --inventory-format value",
+                    CliUsageReason::MissingFlag,
+                    Some("--plan"),
+                    "missing required flag '--plan'",
                 )
             })?;
-            InventoryFormat::parse_str(s).ok_or_else(|| {
-                let shown = truncate_error_echo(s);
+            let inventory = inventory.ok_or_else(|| {
                 cli_err(
-                    CliUsageReason::InvalidInventoryFormat,
-                    Some("--inventory-format"),
-                    format!("invalid --inventory-format '{shown}'; expected 'json' or 'tsv'"),
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
                 )
-            })?
+            })?;
+            check_single_stdin(&[plan.as_os_str(), inventory.as_os_str()])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::Compile {
+                plan,
+                inventory,
+                inventory_format,
+                output,
+            })
         }
-        None => infer_inventory_format(&inventory).ok_or_else(|| {
-            cli_err(
-                CliUsageReason::MissingInventoryFormat,
-                Some("--inventory-format"),
-                "could not infer inventory format; specify '--inventory-format <json|tsv>'",
-            )
-        })?,
-    };
-
-    if is_verify {
-        Ok(CommandMode::Verify {
-            plan,
-            inventory,
-            compiled: compiled.unwrap(),
-            inventory_format,
-        })
-    } else {
-        Ok(CommandMode::Compile {
-            plan,
-            inventory,
-            inventory_format,
-            output,
-        })
+        Subcommand::Verify => {
+            let plan = plan.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--plan"),
+                    "missing required flag '--plan'",
+                )
+            })?;
+            let inventory = inventory.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
+                )
+            })?;
+            let compiled = compiled.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--compiled"),
+                    "missing required flag '--compiled'",
+                )
+            })?;
+            check_single_stdin(&[
+                plan.as_os_str(),
+                inventory.as_os_str(),
+                compiled.as_os_str(),
+            ])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::Verify {
+                plan,
+                inventory,
+                compiled,
+                inventory_format,
+            })
+        }
+        Subcommand::Reshard => {
+            let spec = spec.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--spec"),
+                    "missing required flag '--spec'",
+                )
+            })?;
+            let inventory = inventory.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
+                )
+            })?;
+            check_single_stdin(&[spec.as_os_str(), inventory.as_os_str()])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::Reshard {
+                spec,
+                inventory,
+                inventory_format,
+                output,
+            })
+        }
+        Subcommand::VerifyReshard => {
+            let spec = spec.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--spec"),
+                    "missing required flag '--spec'",
+                )
+            })?;
+            let inventory = inventory.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
+                )
+            })?;
+            let compiled = compiled.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--compiled"),
+                    "missing required flag '--compiled'",
+                )
+            })?;
+            check_single_stdin(&[
+                spec.as_os_str(),
+                inventory.as_os_str(),
+                compiled.as_os_str(),
+            ])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::VerifyReshard {
+                spec,
+                inventory,
+                compiled,
+                inventory_format,
+            })
+        }
     }
 }
 
@@ -596,6 +703,55 @@ fn run() -> Result<(), CompileError> {
                 &compiled_bytes,
             )?;
             let rendered = render_verify_receipt_json(&receipt);
+            write_stdout_explicit(rendered.as_bytes())?;
+            Ok(())
+        }
+        CommandMode::Reshard {
+            spec,
+            inventory,
+            inventory_format,
+            output,
+        } => {
+            let spec_bytes = read_input_bounded(&spec, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled = compile_reshard_bytes(&spec_bytes, &inv_bytes, inventory_format)?;
+            let rendered = render_reshard_plan_json_checked(&compiled)?;
+            if let Some(out_arg) = output {
+                write_output_atomic(
+                    &out_arg,
+                    &[spec.as_os_str(), inventory.as_os_str()],
+                    rendered.as_bytes(),
+                )?;
+            } else {
+                write_stdout_explicit(rendered.as_bytes())?;
+            }
+            Ok(())
+        }
+        CommandMode::VerifyReshard {
+            spec,
+            inventory,
+            compiled,
+            inventory_format,
+        } => {
+            let spec_bytes = read_input_bounded(&spec, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled_bytes =
+                read_input_bounded(&compiled, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+            let receipt = verify_compiled_reshard_bytes(
+                &spec_bytes,
+                &inv_bytes,
+                inventory_format,
+                &compiled_bytes,
+            )?;
+            let rendered = render_reshard_verify_receipt_json(&receipt);
             write_stdout_explicit(rendered.as_bytes())?;
             Ok(())
         }

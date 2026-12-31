@@ -293,6 +293,144 @@ pub struct VerifyReceipt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopologySpec {
+    pub pp: u64,
+    pub tp: u64,
+    pub ep: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDivMode {
+    Even,
+    Balanced,
+}
+
+impl SplitDivMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SplitDivMode::Even => "even",
+            SplitDivMode::Balanced => "balanced",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "even" => Some(SplitDivMode::Even),
+            "balanced" => Some(SplitDivMode::Balanced),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReshardStrategy {
+    Replicate,
+    TpSplit,
+    MoeExpert,
+    MoeSplit,
+}
+
+impl ReshardStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReshardStrategy::Replicate => "replicate",
+            ReshardStrategy::TpSplit => "tp_split",
+            ReshardStrategy::MoeExpert => "moe_expert",
+            ReshardStrategy::MoeSplit => "moe_split",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "replicate" => Some(ReshardStrategy::Replicate),
+            "tp_split" => Some(ReshardStrategy::TpSplit),
+            "moe_expert" => Some(ReshardStrategy::MoeExpert),
+            "moe_split" => Some(ReshardStrategy::MoeSplit),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReshardedTensorPlacement {
+    pub slice_name: String,
+    pub source_tensor: String,
+    pub rule_index: usize,
+    pub strategy: ReshardStrategy,
+    pub split_axis: Option<u64>,
+    pub slice_start: Option<u64>,
+    pub slice_end: Option<u64>,
+    pub replica_factor: u64,
+    pub expert_id: Option<u64>,
+    pub src_dtype: DType,
+    pub dst_dtype: DType,
+    pub cast_applied: bool,
+    pub src_shape: Vec<u64>,
+    pub slice_shape: Vec<u64>,
+    pub elem_count: u64,
+    pub src_bytes: u64,
+    pub dst_bytes: u64,
+    pub align_bytes: u64,
+    pub pad_before_bytes: u64,
+    pub offset_bytes: u64,
+    pub end_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReshardShardLayout {
+    pub shard_index: usize,
+    pub shard_id: String,
+    pub pp_rank: u64,
+    pub tp_rank: u64,
+    pub ep_rank: u64,
+    pub order: OrderMode,
+    pub align_bytes: u64,
+    pub end_align_bytes: u64,
+    pub header_bytes: u64,
+    pub budget_bytes: u64,
+    pub slice_count: u64,
+    pub src_bytes: u64,
+    pub payload_bytes: u64,
+    pub tail_pad_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_bytes: u64,
+    pub budget_headroom_bytes: u64,
+    pub slices: Vec<ReshardedTensorPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReshardSummary {
+    pub shard_count: u64,
+    pub source_tensor_count: u64,
+    pub slice_count: u64,
+    pub logical_src_bytes: u64,
+    pub total_src_bytes: u64,
+    pub total_dst_bytes: u64,
+    pub total_header_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_plan_bytes: u64,
+    pub replication_overhead_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledReshardPlan {
+    pub schema_version: u32,
+    pub topology: TopologySpec,
+    pub summary: ReshardSummary,
+    pub shards: Vec<ReshardShardLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReshardVerifyReceipt {
+    pub schema_version: u32,
+    pub status: String,
+    pub verified_shards: u64,
+    pub verified_source_tensors: u64,
+    pub verified_slices: u64,
+    pub total_plan_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     CliUsage,
     IoError,
@@ -322,6 +460,10 @@ pub enum ErrorCode {
     IntOverflow,
     BudgetOverflow,
     VerifyMismatch,
+    InvalidTopology,
+    InvalidSplitAxis,
+    ReshardDivisibility,
+    InvalidExpertId,
 }
 
 impl ErrorCode {
@@ -355,6 +497,10 @@ impl ErrorCode {
             ErrorCode::IntOverflow => "E_INT_OVERFLOW",
             ErrorCode::BudgetOverflow => "E_BUDGET_OVERFLOW",
             ErrorCode::VerifyMismatch => "E_VERIFY_MISMATCH",
+            ErrorCode::InvalidTopology => "E_INVALID_TOPOLOGY",
+            ErrorCode::InvalidSplitAxis => "E_INVALID_SPLIT_AXIS",
+            ErrorCode::ReshardDivisibility => "E_RESHARD_DIVISIBILITY",
+            ErrorCode::InvalidExpertId => "E_INVALID_EXPERT_ID",
         }
     }
 
@@ -387,7 +533,11 @@ impl ErrorCode {
             | ErrorCode::IllegalCast
             | ErrorCode::IntOverflow
             | ErrorCode::BudgetOverflow
-            | ErrorCode::VerifyMismatch => 1,
+            | ErrorCode::VerifyMismatch
+            | ErrorCode::InvalidTopology
+            | ErrorCode::InvalidSplitAxis
+            | ErrorCode::ReshardDivisibility
+            | ErrorCode::InvalidExpertId => 1,
         }
     }
 }
@@ -405,6 +555,8 @@ pub enum ErrorStage {
     Layout,
     Emit,
     Verify,
+    ParseReshard,
+    Reshard,
 }
 
 impl ErrorStage {
@@ -421,6 +573,8 @@ impl ErrorStage {
             ErrorStage::Layout => "layout",
             ErrorStage::Emit => "emit",
             ErrorStage::Verify => "verify",
+            ErrorStage::ParseReshard => "parse_reshard",
+            ErrorStage::Reshard => "reshard",
         }
     }
 }
@@ -495,6 +649,9 @@ pub enum LimitResource {
     Rules,
     GlobRules,
     Tensors,
+    ReshardSlices,
+    OutputBytes,
+    OutputJsonNodes,
 }
 
 impl LimitResource {
@@ -511,6 +668,9 @@ impl LimitResource {
             LimitResource::Rules => "rules",
             LimitResource::GlobRules => "glob_rules",
             LimitResource::Tensors => "tensors",
+            LimitResource::ReshardSlices => "reshard_slices",
+            LimitResource::OutputBytes => "output_bytes",
+            LimitResource::OutputJsonNodes => "output_json_nodes",
         }
     }
 }
@@ -624,6 +784,9 @@ pub enum VerifyCheck {
     ContiguousPartition,
     ShardConservation,
     SummaryConservation,
+    ReshardTopology,
+    ReshardConservation,
+    ReshardExpertRouting,
 }
 
 impl VerifyCheck {
@@ -641,6 +804,9 @@ impl VerifyCheck {
             VerifyCheck::ContiguousPartition => "contiguous_partition",
             VerifyCheck::ShardConservation => "shard_conservation",
             VerifyCheck::SummaryConservation => "summary_conservation",
+            VerifyCheck::ReshardTopology => "reshard_topology",
+            VerifyCheck::ReshardConservation => "reshard_conservation",
+            VerifyCheck::ReshardExpertRouting => "reshard_expert_routing",
         }
     }
 }

@@ -1,7 +1,11 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use crate::model::{CompileError, CompiledPlan, ContextValue, VerifyReceipt};
+use crate::limits::{MAX_COMPILED_BYTES, MAX_JSON_NODES, MAX_RETAINED_SHAPE_DIMS};
+use crate::model::{
+    CompileError, CompiledPlan, CompiledReshardPlan, ContextValue, ErrorCode, ErrorStage,
+    LimitResource, ReshardVerifyReceipt, VerifyReceipt,
+};
 
 /// Maximum UTF-8 byte length of any untrusted key, name, or token echoed into an error diagnostic.
 pub const MAX_ERROR_ECHO_BYTES: usize = 256;
@@ -56,6 +60,110 @@ fn push_u64_array_compact(out: &mut String, nums: &[u64]) {
         let _ = write!(out, "{n}");
     }
     out.push(']');
+}
+
+fn push_opt_u64(out: &mut String, val: Option<u64>) {
+    match val {
+        Some(n) => {
+            let _ = write!(out, "{n}");
+        }
+        None => out.push_str("null"),
+    }
+}
+
+pub(crate) fn u64_dec_len(mut n: u64) -> usize {
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+pub(crate) fn usize_dec_len(n: usize) -> usize {
+    u64_dec_len(n as u64)
+}
+
+pub(crate) fn opt_u64_json_len(val: Option<u64>) -> usize {
+    match val {
+        Some(n) => u64_dec_len(n),
+        None => 4,
+    }
+}
+
+pub(crate) fn bool_json_len(b: bool) -> usize {
+    if b {
+        4
+    } else {
+        5
+    }
+}
+
+pub(crate) fn escaped_json_str_len(s: &str) -> Option<usize> {
+    let mut len = 2usize; // surrounding quotes
+    for ch in s.chars() {
+        let inc = match ch {
+            '"' | '\\' | '\u{0008}' | '\u{000c}' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        };
+        len = len.checked_add(inc)?;
+    }
+    Some(len)
+}
+
+pub(crate) fn u64_array_compact_len(nums: &[u64]) -> Option<usize> {
+    let mut len = 2usize; // '[' and ']'
+    for (i, &n) in nums.iter().enumerate() {
+        if i > 0 {
+            len = len.checked_add(2)?; // ", "
+        }
+        len = len.checked_add(u64_dec_len(n))?;
+    }
+    Some(len)
+}
+
+pub(crate) fn shape_retained_node_count(nums: &[u64]) -> u64 {
+    // Pass 1 streams plain unsigned shape dims past MAX_RETAINED_SHAPE_DIMS.
+    1u64 + (nums.len().min(MAX_RETAINED_SHAPE_DIMS) as u64)
+}
+
+pub(crate) fn check_json_output_caps(
+    exact_bytes: Option<usize>,
+    exact_nodes: Option<u64>,
+) -> Result<usize, CompileError> {
+    let bytes = match exact_bytes {
+        Some(b) if b <= MAX_COMPILED_BYTES => b,
+        _ => {
+            return Err(CompileError::new(
+                ErrorCode::LimitExceeded,
+                ErrorStage::Emit,
+                format!("rendered JSON exceeded output_bytes limit of {MAX_COMPILED_BYTES}"),
+                vec![
+                    (
+                        "resource",
+                        ContextValue::Str(LimitResource::OutputBytes.as_str().to_string()),
+                    ),
+                    ("limit", ContextValue::U64(MAX_COMPILED_BYTES as u64)),
+                ],
+            ));
+        }
+    };
+    match exact_nodes {
+        Some(n) if n <= MAX_JSON_NODES => Ok(bytes),
+        _ => Err(CompileError::new(
+            ErrorCode::LimitExceeded,
+            ErrorStage::Emit,
+            format!("rendered JSON exceeded output_json_nodes limit of {MAX_JSON_NODES}"),
+            vec![
+                (
+                    "resource",
+                    ContextValue::Str(LimitResource::OutputJsonNodes.as_str().to_string()),
+                ),
+                ("limit", ContextValue::U64(MAX_JSON_NODES)),
+            ],
+        )),
+    }
 }
 
 /// Renders a `CompiledPlan` in byte-canonical, 2-space-indented JSON with fixed key order and trailing LF.
@@ -181,6 +289,468 @@ pub fn render_verify_receipt_json(receipt: &VerifyReceipt) -> String {
     out.push_str(",\n");
     let _ = writeln!(out, "  \"verified_shards\": {},", receipt.verified_shards);
     let _ = writeln!(out, "  \"verified_tensors\": {},", receipt.verified_tensors);
+    let _ = writeln!(out, "  \"total_plan_bytes\": {}", receipt.total_plan_bytes);
+    out.push_str("}\n");
+    out
+}
+
+pub(crate) fn reshard_plan_json_size(plan: &CompiledReshardPlan) -> Option<(usize, u64)> {
+    let add = |acc: &mut usize, n: usize| -> Option<()> {
+        *acc = acc.checked_add(n)?;
+        Some(())
+    };
+    let add_nodes = |acc: &mut u64, n: u64| -> Option<()> {
+        *acc = acc.checked_add(n)?;
+        Some(())
+    };
+
+    let mut bytes = 0usize;
+    let mut nodes = 0u64;
+
+    // Root: "{\n", schema_version, topology, summary, shards: [\n ... ]\n}\n
+    add(&mut bytes, "{\n".len())?;
+    add(
+        &mut bytes,
+        "  \"schema_version\": ,\n".len() + u64_dec_len(u64::from(plan.schema_version)),
+    )?;
+    add(&mut bytes, "  \"topology\": {\n".len())?;
+    add(
+        &mut bytes,
+        "    \"pp\": ,\n".len() + u64_dec_len(plan.topology.pp),
+    )?;
+    add(
+        &mut bytes,
+        "    \"tp\": ,\n".len() + u64_dec_len(plan.topology.tp),
+    )?;
+    add(
+        &mut bytes,
+        "    \"ep\": \n".len() + u64_dec_len(plan.topology.ep),
+    )?;
+    add(&mut bytes, "  },\n".len())?;
+
+    add(&mut bytes, "  \"summary\": {\n".len())?;
+    add(
+        &mut bytes,
+        "    \"shard_count\": ,\n".len() + u64_dec_len(plan.summary.shard_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"source_tensor_count\": ,\n".len() + u64_dec_len(plan.summary.source_tensor_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"slice_count\": ,\n".len() + u64_dec_len(plan.summary.slice_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"logical_src_bytes\": ,\n".len() + u64_dec_len(plan.summary.logical_src_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_src_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_src_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_dst_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_dst_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_header_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_header_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_pad_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_pad_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_plan_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_plan_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"replication_overhead_bytes\": \n".len()
+            + u64_dec_len(plan.summary.replication_overhead_bytes),
+    )?;
+    add(&mut bytes, "  },\n".len())?;
+    add(&mut bytes, "  \"shards\": [\n".len())?;
+    // Root object (1) + 4 keys + schema_version (1) + topology (1 + 6) + summary (1 + 20) + shards array (1) = 35
+    add_nodes(&mut nodes, 35)?;
+
+    for (si, shard) in plan.shards.iter().enumerate() {
+        add(&mut bytes, "    {\n".len())?;
+        add(
+            &mut bytes,
+            "      \"shard_index\": ,\n".len() + usize_dec_len(shard.shard_index),
+        )?;
+        add(
+            &mut bytes,
+            "      \"shard_id\": ,\n".len() + escaped_json_str_len(&shard.shard_id)?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"pp_rank\": ,\n".len() + u64_dec_len(shard.pp_rank),
+        )?;
+        add(
+            &mut bytes,
+            "      \"tp_rank\": ,\n".len() + u64_dec_len(shard.tp_rank),
+        )?;
+        add(
+            &mut bytes,
+            "      \"ep_rank\": ,\n".len() + u64_dec_len(shard.ep_rank),
+        )?;
+        add(
+            &mut bytes,
+            "      \"order\": ,\n".len() + escaped_json_str_len(shard.order.as_str())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"align_bytes\": ,\n".len() + u64_dec_len(shard.align_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"end_align_bytes\": ,\n".len() + u64_dec_len(shard.end_align_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"header_bytes\": ,\n".len() + u64_dec_len(shard.header_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"budget_bytes\": ,\n".len() + u64_dec_len(shard.budget_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"slice_count\": ,\n".len() + u64_dec_len(shard.slice_count),
+        )?;
+        add(
+            &mut bytes,
+            "      \"src_bytes\": ,\n".len() + u64_dec_len(shard.src_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"payload_bytes\": ,\n".len() + u64_dec_len(shard.payload_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"tail_pad_bytes\": ,\n".len() + u64_dec_len(shard.tail_pad_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"total_pad_bytes\": ,\n".len() + u64_dec_len(shard.total_pad_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"total_bytes\": ,\n".len() + u64_dec_len(shard.total_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"budget_headroom_bytes\": ,\n".len() + u64_dec_len(shard.budget_headroom_bytes),
+        )?;
+        add(&mut bytes, "      \"slices\": [\n".len())?;
+        // Shard object (1) + 18 keys + 17 scalars + slices array (1) = 37
+        add_nodes(&mut nodes, 37)?;
+
+        for (ti, s) in shard.slices.iter().enumerate() {
+            add(&mut bytes, "        {\n".len())?;
+            add(
+                &mut bytes,
+                "          \"slice_name\": ,\n".len() + escaped_json_str_len(&s.slice_name)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"source_tensor\": ,\n".len() + escaped_json_str_len(&s.source_tensor)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"rule_index\": ,\n".len() + usize_dec_len(s.rule_index),
+            )?;
+            add(
+                &mut bytes,
+                "          \"strategy\": ,\n".len() + escaped_json_str_len(s.strategy.as_str())?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"split_axis\": ,\n".len() + opt_u64_json_len(s.split_axis),
+            )?;
+            add(
+                &mut bytes,
+                "          \"slice_start\": ,\n".len() + opt_u64_json_len(s.slice_start),
+            )?;
+            add(
+                &mut bytes,
+                "          \"slice_end\": ,\n".len() + opt_u64_json_len(s.slice_end),
+            )?;
+            add(
+                &mut bytes,
+                "          \"replica_factor\": ,\n".len() + u64_dec_len(s.replica_factor),
+            )?;
+            add(
+                &mut bytes,
+                "          \"expert_id\": ,\n".len() + opt_u64_json_len(s.expert_id),
+            )?;
+            add(
+                &mut bytes,
+                "          \"src_dtype\": ,\n".len() + escaped_json_str_len(s.src_dtype.as_str())?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"dst_dtype\": ,\n".len() + escaped_json_str_len(s.dst_dtype.as_str())?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"cast_applied\": ,\n".len() + bool_json_len(s.cast_applied),
+            )?;
+            add(
+                &mut bytes,
+                "          \"src_shape\": ,\n".len() + u64_array_compact_len(&s.src_shape)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"slice_shape\": ,\n".len() + u64_array_compact_len(&s.slice_shape)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"elem_count\": ,\n".len() + u64_dec_len(s.elem_count),
+            )?;
+            add(
+                &mut bytes,
+                "          \"src_bytes\": ,\n".len() + u64_dec_len(s.src_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"dst_bytes\": ,\n".len() + u64_dec_len(s.dst_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"align_bytes\": ,\n".len() + u64_dec_len(s.align_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"pad_before_bytes\": ,\n".len() + u64_dec_len(s.pad_before_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"offset_bytes\": ,\n".len() + u64_dec_len(s.offset_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"end_bytes\": \n".len() + u64_dec_len(s.end_bytes),
+            )?;
+            if ti + 1 < shard.slices.len() {
+                add(&mut bytes, "        },\n".len())?;
+            } else {
+                add(&mut bytes, "        }\n".len())?;
+            }
+            // Slice object (1) + 21 keys + 19 scalars + src_shape + slice_shape
+            add_nodes(
+                &mut nodes,
+                41u64
+                    .checked_add(shape_retained_node_count(&s.src_shape))?
+                    .checked_add(shape_retained_node_count(&s.slice_shape))?,
+            )?;
+        }
+
+        add(&mut bytes, "      ]\n".len())?;
+        if si + 1 < plan.shards.len() {
+            add(&mut bytes, "    },\n".len())?;
+        } else {
+            add(&mut bytes, "    }\n".len())?;
+        }
+    }
+
+    add(&mut bytes, "  ]\n}\n".len())?;
+    Some((bytes, nodes))
+}
+
+fn render_reshard_plan_json_with_cap(plan: &CompiledReshardPlan, capacity: usize) -> String {
+    let mut out = String::with_capacity(capacity);
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"schema_version\": {},", plan.schema_version);
+    out.push_str("  \"topology\": {\n");
+    let _ = writeln!(out, "    \"pp\": {},", plan.topology.pp);
+    let _ = writeln!(out, "    \"tp\": {},", plan.topology.tp);
+    let _ = writeln!(out, "    \"ep\": {}", plan.topology.ep);
+    out.push_str("  },\n");
+    out.push_str("  \"summary\": {\n");
+    let _ = writeln!(out, "    \"shard_count\": {},", plan.summary.shard_count);
+    let _ = writeln!(
+        out,
+        "    \"source_tensor_count\": {},",
+        plan.summary.source_tensor_count
+    );
+    let _ = writeln!(out, "    \"slice_count\": {},", plan.summary.slice_count);
+    let _ = writeln!(
+        out,
+        "    \"logical_src_bytes\": {},",
+        plan.summary.logical_src_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_src_bytes\": {},",
+        plan.summary.total_src_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_dst_bytes\": {},",
+        plan.summary.total_dst_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_header_bytes\": {},",
+        plan.summary.total_header_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_pad_bytes\": {},",
+        plan.summary.total_pad_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_plan_bytes\": {},",
+        plan.summary.total_plan_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"replication_overhead_bytes\": {}",
+        plan.summary.replication_overhead_bytes
+    );
+    out.push_str("  },\n");
+    out.push_str("  \"shards\": [\n");
+
+    for (si, shard) in plan.shards.iter().enumerate() {
+        out.push_str("    {\n");
+        let _ = writeln!(out, "      \"shard_index\": {},", shard.shard_index);
+        out.push_str("      \"shard_id\": ");
+        push_escaped_str(&mut out, &shard.shard_id);
+        out.push_str(",\n");
+        let _ = writeln!(out, "      \"pp_rank\": {},", shard.pp_rank);
+        let _ = writeln!(out, "      \"tp_rank\": {},", shard.tp_rank);
+        let _ = writeln!(out, "      \"ep_rank\": {},", shard.ep_rank);
+        out.push_str("      \"order\": ");
+        push_escaped_str(&mut out, shard.order.as_str());
+        out.push_str(",\n");
+        let _ = writeln!(out, "      \"align_bytes\": {},", shard.align_bytes);
+        let _ = writeln!(out, "      \"end_align_bytes\": {},", shard.end_align_bytes);
+        let _ = writeln!(out, "      \"header_bytes\": {},", shard.header_bytes);
+        let _ = writeln!(out, "      \"budget_bytes\": {},", shard.budget_bytes);
+        let _ = writeln!(out, "      \"slice_count\": {},", shard.slice_count);
+        let _ = writeln!(out, "      \"src_bytes\": {},", shard.src_bytes);
+        let _ = writeln!(out, "      \"payload_bytes\": {},", shard.payload_bytes);
+        let _ = writeln!(out, "      \"tail_pad_bytes\": {},", shard.tail_pad_bytes);
+        let _ = writeln!(out, "      \"total_pad_bytes\": {},", shard.total_pad_bytes);
+        let _ = writeln!(out, "      \"total_bytes\": {},", shard.total_bytes);
+        let _ = writeln!(
+            out,
+            "      \"budget_headroom_bytes\": {},",
+            shard.budget_headroom_bytes
+        );
+        out.push_str("      \"slices\": [\n");
+
+        for (ti, s) in shard.slices.iter().enumerate() {
+            out.push_str("        {\n");
+            out.push_str("          \"slice_name\": ");
+            push_escaped_str(&mut out, &s.slice_name);
+            out.push_str(",\n");
+            out.push_str("          \"source_tensor\": ");
+            push_escaped_str(&mut out, &s.source_tensor);
+            out.push_str(",\n");
+            let _ = writeln!(out, "          \"rule_index\": {},", s.rule_index);
+            out.push_str("          \"strategy\": ");
+            push_escaped_str(&mut out, s.strategy.as_str());
+            out.push_str(",\n");
+            out.push_str("          \"split_axis\": ");
+            push_opt_u64(&mut out, s.split_axis);
+            out.push_str(",\n");
+            out.push_str("          \"slice_start\": ");
+            push_opt_u64(&mut out, s.slice_start);
+            out.push_str(",\n");
+            out.push_str("          \"slice_end\": ");
+            push_opt_u64(&mut out, s.slice_end);
+            out.push_str(",\n");
+            let _ = writeln!(out, "          \"replica_factor\": {},", s.replica_factor);
+            out.push_str("          \"expert_id\": ");
+            push_opt_u64(&mut out, s.expert_id);
+            out.push_str(",\n");
+            out.push_str("          \"src_dtype\": ");
+            push_escaped_str(&mut out, s.src_dtype.as_str());
+            out.push_str(",\n");
+            out.push_str("          \"dst_dtype\": ");
+            push_escaped_str(&mut out, s.dst_dtype.as_str());
+            out.push_str(",\n");
+            let _ = writeln!(
+                out,
+                "          \"cast_applied\": {},",
+                if s.cast_applied { "true" } else { "false" }
+            );
+            out.push_str("          \"src_shape\": ");
+            push_u64_array_compact(&mut out, &s.src_shape);
+            out.push_str(",\n");
+            out.push_str("          \"slice_shape\": ");
+            push_u64_array_compact(&mut out, &s.slice_shape);
+            out.push_str(",\n");
+            let _ = writeln!(out, "          \"elem_count\": {},", s.elem_count);
+            let _ = writeln!(out, "          \"src_bytes\": {},", s.src_bytes);
+            let _ = writeln!(out, "          \"dst_bytes\": {},", s.dst_bytes);
+            let _ = writeln!(out, "          \"align_bytes\": {},", s.align_bytes);
+            let _ = writeln!(
+                out,
+                "          \"pad_before_bytes\": {},",
+                s.pad_before_bytes
+            );
+            let _ = writeln!(out, "          \"offset_bytes\": {},", s.offset_bytes);
+            let _ = writeln!(out, "          \"end_bytes\": {}", s.end_bytes);
+            if ti + 1 < shard.slices.len() {
+                out.push_str("        },\n");
+            } else {
+                out.push_str("        }\n");
+            }
+        }
+
+        out.push_str("      ]\n");
+        if si + 1 < plan.shards.len() {
+            out.push_str("    },\n");
+        } else {
+            out.push_str("    }\n");
+        }
+    }
+
+    out.push_str("  ]\n");
+    out.push_str("}\n");
+    out
+}
+
+/// Renders a `CompiledReshardPlan` after enforcing pre-allocation byte and JSON node caps.
+pub fn render_reshard_plan_json_checked(
+    plan: &CompiledReshardPlan,
+) -> Result<String, CompileError> {
+    let (exact_bytes, exact_nodes) = match reshard_plan_json_size(plan) {
+        Some((b, n)) => (Some(b), Some(n)),
+        None => (None, None),
+    };
+    let cap = check_json_output_caps(exact_bytes, exact_nodes)?;
+    Ok(render_reshard_plan_json_with_cap(plan, cap))
+}
+
+/// Renders a `CompiledReshardPlan` in byte-canonical, 2-space-indented JSON with fixed key order and trailing LF.
+pub fn render_reshard_plan_json(plan: &CompiledReshardPlan) -> String {
+    let cap = reshard_plan_json_size(plan).map(|(b, _)| b).unwrap_or(512);
+    render_reshard_plan_json_with_cap(plan, cap)
+}
+
+/// Renders a canonical reshard verification receipt JSON (`verify-reshard` exit `0`).
+pub fn render_reshard_verify_receipt_json(receipt: &ReshardVerifyReceipt) -> String {
+    let mut out = String::with_capacity(224);
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"schema_version\": {},", receipt.schema_version);
+    out.push_str("  \"status\": ");
+    push_escaped_str(&mut out, &receipt.status);
+    out.push_str(",\n");
+    let _ = writeln!(out, "  \"verified_shards\": {},", receipt.verified_shards);
+    let _ = writeln!(
+        out,
+        "  \"verified_source_tensors\": {},",
+        receipt.verified_source_tensors
+    );
+    let _ = writeln!(out, "  \"verified_slices\": {},", receipt.verified_slices);
     let _ = writeln!(out, "  \"total_plan_bytes\": {}", receipt.total_plan_bytes);
     out.push_str("}\n");
     out
@@ -369,5 +939,30 @@ mod tests {
         assert_eq!(err_plan.code, ErrorCode::PlanSyntax);
         assert_eq!(err_plan.stage, ErrorStage::ParsePlan);
         assert!(render_error_json(&err_plan).len() < 1024);
+    }
+
+    #[test]
+    fn reshard_plan_size_predictor_matches_exact_bytes_and_pass1_nodes() {
+        let spec = "\
+version 1
+topology pp=1 tp=2 ep=2
+default align=4096 header=64 budget=1048576 order=name_asc
+reshard exact:embed.w pp=0 strategy=replicate
+reshard exact:attn.q pp=0 strategy=tp_split axis=0 div=balanced cast=bf16
+reshard exact:moe.0.w pp=0 strategy=moe_split axis=1 experts=2 expert_segment=1
+";
+        let inv = "\
+name\tdtype\tshape
+embed.w\tf32\t4x4
+attn.q\tf32\t5x4
+moe.0.w\tf32\t2x4
+";
+        let plan = crate::compile_reshard(spec, inv, InventoryFormat::Tsv).unwrap();
+        let (pred_bytes, pred_nodes) = reshard_plan_json_size(&plan).unwrap();
+        let rendered = render_reshard_plan_json_checked(&plan).unwrap();
+        assert_eq!(rendered.len(), pred_bytes);
+        let actual_nodes =
+            crate::parse_json::count_compiled_json_nodes(rendered.as_bytes()).unwrap();
+        assert_eq!(actual_nodes, pred_nodes);
     }
 }

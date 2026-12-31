@@ -22,6 +22,9 @@ pub const MAX_IDENT_LEN: usize = 32;
 pub const MAX_SHARD_ID_LEN: usize = 64;
 pub const MAX_TENSOR_NAME_LEN: usize = 256;
 
+pub const MAX_RESHARD_SLICES: usize = 32_768;
+pub const MAX_SLICE_NAME_LEN: usize = 280;
+
 pub const MAX_ALIGN_BYTES: u64 = 16_777_216;
 pub const MAX_HEADER_BYTES: u64 = 67_108_864;
 

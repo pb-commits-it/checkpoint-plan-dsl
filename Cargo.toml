@@ -1,8 +1,8 @@
 [package]
 name = "checkpoint-plan-dsl"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "MIT"
 description = "Strict deterministic offline compiler and independent verifier for checkpoint shard, cast, and byte-alignment layouts"
 publish = false

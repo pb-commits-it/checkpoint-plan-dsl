@@ -7,12 +7,14 @@ pub mod model;
 mod parse_inventory;
 mod parse_json;
 mod parse_plan;
+mod reshard;
 mod verifier;
 
 pub use compiler::align_up_checked;
 pub use emit::{
-    render_error_json, render_plan_json, render_verify_receipt_json, truncate_error_echo,
-    MAX_ERROR_ECHO_BYTES,
+    render_error_json, render_plan_json, render_reshard_plan_json,
+    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_verify_receipt_json, truncate_error_echo, MAX_ERROR_ECHO_BYTES,
 };
 pub use model::*;
 pub use parse_plan::{glob_match, glob_match_counted};
@@ -104,6 +106,79 @@ pub fn verify_compiled_plan_json(
 ) -> Result<VerifyReceipt, CompileError> {
     verify_compiled_plan_bytes(
         plan_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+        compiled_json.as_bytes(),
+    )
+}
+
+/// Compiles raw `.reshard` and inventory bytes into a deterministic TP/PP/MoE `CompiledReshardPlan`.
+pub fn compile_reshard_bytes(
+    spec_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+) -> Result<CompiledReshardPlan, CompileError> {
+    check_byte_cap(spec_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+
+    let parsed = reshard::parse_reshard_bytes(spec_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let defs = reshard::validate_reshard_defs(&parsed, &raw_tensors)?;
+    reshard::compile_reshard_validated(&defs)
+}
+
+/// Compiles `.reshard` and inventory `&str` inputs into a deterministic `CompiledReshardPlan`.
+pub fn compile_reshard(
+    spec_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+) -> Result<CompiledReshardPlan, CompileError> {
+    compile_reshard_bytes(
+        spec_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+    )
+}
+
+/// Independently verifies raw compiled reshard JSON bytes against `.reshard` and inventory bytes.
+pub fn verify_compiled_reshard_bytes(
+    spec_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+    compiled_bytes: &[u8],
+) -> Result<ReshardVerifyReceipt, CompileError> {
+    check_byte_cap(spec_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+    check_byte_cap(
+        compiled_bytes,
+        MAX_COMPILED_BYTES,
+        LimitResource::CompiledBytes,
+    )?;
+
+    let parsed = reshard::parse_reshard_bytes(spec_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let compiled = parse_json::parse_compiled_reshard_json(compiled_bytes)?;
+    let defs = reshard::validate_reshard_defs(&parsed, &raw_tensors)?;
+    reshard::verify_compiled_reshard(&defs, &compiled)
+}
+
+/// Independently verifies a compiled reshard JSON string against `.reshard` and inventory `&str` inputs.
+pub fn verify_compiled_reshard_json(
+    spec_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+    compiled_json: &str,
+) -> Result<ReshardVerifyReceipt, CompileError> {
+    verify_compiled_reshard_bytes(
+        spec_src.as_bytes(),
         inventory_src.as_bytes(),
         inventory_format,
         compiled_json.as_bytes(),

@@ -630,13 +630,19 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
             );
         }
         "E_LIMIT_EXCEEDED" => {
-            assert!([
-                "io_limits",
-                "parse_plan",
-                "parse_inventory",
-                "parse_compiled"
-            ]
-            .contains(&stage));
+            assert!(
+                [
+                    "io_limits",
+                    "parse_plan",
+                    "parse_inventory",
+                    "parse_compiled",
+                    "parse_reshard",
+                    "reshard",
+                    "emit",
+                ]
+                .contains(&stage),
+                "unexpected E_LIMIT_EXCEEDED stage: {stage}"
+            );
             assert_eq!(keys, vec!["resource", "limit"]);
             let r = ctx.get("resource").and_then(TestJson::as_str).unwrap();
             assert!(
@@ -652,6 +658,9 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "rules",
                     "glob_rules",
                     "tensors",
+                    "reshard_slices",
+                    "output_bytes",
+                    "output_json_nodes",
                 ]
                 .contains(&r),
                 "unclosed E_LIMIT_EXCEEDED resource: {r}"
@@ -659,7 +668,10 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
             assert!(ctx.get("limit").and_then(TestJson::as_u64).is_some());
         }
         "E_PLAN_SYNTAX" => {
-            assert_eq!(stage, "parse_plan");
+            assert!(
+                ["parse_plan", "parse_reshard"].contains(&stage),
+                "unexpected E_PLAN_SYNTAX stage: {stage}"
+            );
             assert_eq!(keys, vec!["line", "reason"]);
             assert!(ctx.get("line").and_then(TestJson::as_u64).is_some());
             let r = ctx.get("reason").and_then(TestJson::as_str).unwrap();
@@ -678,6 +690,65 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                 ]
                 .contains(&r),
                 "unclosed E_PLAN_SYNTAX reason: {r}"
+            );
+        }
+        "E_UNSUPPORTED_VERSION" => {
+            assert!(
+                [
+                    "parse_plan",
+                    "parse_inventory",
+                    "parse_compiled",
+                    "parse_reshard",
+                ]
+                .contains(&stage),
+                "unexpected E_UNSUPPORTED_VERSION stage: {stage}"
+            );
+            assert_eq!(keys, vec!["version"]);
+            assert!(ctx.get("version").and_then(TestJson::as_u64).is_some());
+        }
+        "E_INT_OVERFLOW" => {
+            assert!(
+                ["validate_defs", "cast", "layout", "reshard"].contains(&stage),
+                "unexpected E_INT_OVERFLOW stage: {stage}"
+            );
+            assert!(
+                keys == vec!["operation"]
+                    || keys == vec!["tensor", "operation"]
+                    || keys == vec!["shard_id", "operation"]
+                    || keys == vec!["shard_id", "tensor", "operation"],
+                "unexpected E_INT_OVERFLOW context keys: {keys:?}"
+            );
+            assert!(ctx.get("operation").and_then(TestJson::as_str).is_some());
+        }
+        "E_DUPLICATE_SHARD" => {
+            assert!(
+                ["validate_defs", "reshard"].contains(&stage),
+                "unexpected E_DUPLICATE_SHARD stage: {stage}"
+            );
+            assert_eq!(keys, vec!["shard_id"]);
+        }
+        "E_INVALID_TOPOLOGY" => {
+            assert_eq!(stage, "reshard");
+            assert!(
+                keys == vec!["pp", "tp", "ep"] || keys == vec!["rule_index", "pp", "topology_pp"],
+                "unexpected E_INVALID_TOPOLOGY context keys: {keys:?}"
+            );
+        }
+        "E_INVALID_SPLIT_AXIS" => {
+            assert_eq!(stage, "reshard");
+            assert_eq!(keys, vec!["rule_index", "tensor", "axis", "rank"]);
+        }
+        "E_RESHARD_DIVISIBILITY" => {
+            assert_eq!(stage, "reshard");
+            assert_eq!(keys, vec!["rule_index", "tensor", "axis", "dim", "tp"]);
+        }
+        "E_INVALID_EXPERT_ID" => {
+            assert_eq!(stage, "reshard");
+            assert!(
+                keys == vec!["rule_index", "experts", "topology_ep"]
+                    || keys == vec!["rule_index", "expert_id", "experts"]
+                    || keys == vec!["rule_index", "tensor"],
+                "unexpected E_INVALID_EXPERT_ID context keys: {keys:?}"
             );
         }
         "E_INVENTORY_SYNTAX" => {
@@ -748,6 +819,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                 "rule_match" => {
                     assert!(
                         keys == vec!["check", "shard_id", "tensor"]
+                            || keys == vec!["check", "tensor"]
                             || keys == vec!["check", "rule_index"]
                     );
                 }
@@ -795,13 +867,29 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     assert!([
                         "shard_count",
                         "tensor_count",
+                        "source_tensor_count",
+                        "slice_count",
+                        "logical_src_bytes",
                         "total_src_bytes",
                         "total_dst_bytes",
                         "total_header_bytes",
                         "total_pad_bytes",
                         "total_plan_bytes",
+                        "replication_overhead_bytes",
                     ]
                     .contains(&f));
+                }
+                "reshard_topology" => {
+                    assert!(keys == vec!["check"] || keys == vec!["check", "shard_id"]);
+                }
+                "reshard_conservation" => {
+                    assert!(
+                        keys == vec!["check", "tensor"]
+                            || keys == vec!["check", "shard_id", "tensor"]
+                    );
+                }
+                "reshard_expert_routing" => {
+                    assert_eq!(keys, vec!["check", "shard_id", "tensor"]);
                 }
                 other => panic!("unclosed E_VERIFY_MISMATCH check: {other}"),
             }

@@ -47,7 +47,7 @@ pub(crate) fn is_valid_prefix(s: &str) -> bool {
     is_valid_tensor_name(s)
 }
 
-fn validate_glob_pattern(s: &str) -> Result<(), PlanSyntaxReason> {
+pub(crate) fn validate_glob_pattern(s: &str) -> Result<(), PlanSyntaxReason> {
     if s.is_empty() || s.len() > MAX_TENSOR_NAME_LEN {
         return Err(PlanSyntaxReason::InvalidIdentifier);
     }
