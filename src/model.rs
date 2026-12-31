@@ -810,6 +810,80 @@ pub struct PlanDiff {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactFormat {
+    Json,
+    Binary,
+}
+
+impl ArtifactFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ArtifactFormat::Json => "json",
+            ArtifactFormat::Binary => "binary",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "json" => Some(ArtifactFormat::Json),
+            "binary" => Some(ArtifactFormat::Binary),
+            _ => None,
+        }
+    }
+}
+
+/// Closed `reason` enum for `E_BINARY_SYNTAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinarySyntaxReason {
+    TruncatedHeader,
+    InvalidMagic,
+    ReservedFlags,
+    LengthMismatch,
+    TruncatedBody,
+    TrailingBytes,
+    InvalidUtf8,
+    InvalidIdentifier,
+    InvalidEnum,
+    InvalidShapeLen,
+    InvalidInteger,
+}
+
+impl BinarySyntaxReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BinarySyntaxReason::TruncatedHeader => "truncated_header",
+            BinarySyntaxReason::InvalidMagic => "invalid_magic",
+            BinarySyntaxReason::ReservedFlags => "reserved_flags",
+            BinarySyntaxReason::LengthMismatch => "length_mismatch",
+            BinarySyntaxReason::TruncatedBody => "truncated_body",
+            BinarySyntaxReason::TrailingBytes => "trailing_bytes",
+            BinarySyntaxReason::InvalidUtf8 => "invalid_utf8",
+            BinarySyntaxReason::InvalidIdentifier => "invalid_identifier",
+            BinarySyntaxReason::InvalidEnum => "invalid_enum",
+            BinarySyntaxReason::InvalidShapeLen => "invalid_shape_len",
+            BinarySyntaxReason::InvalidInteger => "invalid_integer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactInspectReport {
+    pub schema_version: u32,
+    pub format: ArtifactFormat,
+    pub byte_length: u64,
+    pub sha256: String,
+    pub body_sha256: Option<String>,
+    pub plan_schema_version: u32,
+    pub shard_count: u64,
+    pub tensor_count: u64,
+    pub total_src_bytes: u64,
+    pub total_dst_bytes: u64,
+    pub total_header_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_plan_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     CliUsage,
     IoError,
@@ -854,6 +928,8 @@ pub enum ErrorCode {
     SynthNameCollision,
     DiffTensorSetMismatch,
     InvalidCostParam,
+    BinarySyntax,
+    DigestMismatch,
 }
 
 impl ErrorCode {
@@ -902,6 +978,8 @@ impl ErrorCode {
             ErrorCode::SynthNameCollision => "E_SYNTH_NAME_COLLISION",
             ErrorCode::DiffTensorSetMismatch => "E_DIFF_TENSOR_SET_MISMATCH",
             ErrorCode::InvalidCostParam => "E_INVALID_COST_PARAM",
+            ErrorCode::BinarySyntax => "E_BINARY_SYNTAX",
+            ErrorCode::DigestMismatch => "E_DIGEST_MISMATCH",
         }
     }
 
@@ -913,7 +991,8 @@ impl ErrorCode {
             | ErrorCode::PlanSyntax
             | ErrorCode::UnsupportedVersion
             | ErrorCode::InventorySyntax
-            | ErrorCode::CompiledJsonSyntax => 2,
+            | ErrorCode::CompiledJsonSyntax
+            | ErrorCode::BinarySyntax => 2,
             ErrorCode::DuplicateShard
             | ErrorCode::InvalidAlign
             | ErrorCode::InvalidHeader
@@ -949,7 +1028,8 @@ impl ErrorCode {
             | ErrorCode::InvalidQuantConfig
             | ErrorCode::SynthNameCollision
             | ErrorCode::DiffTensorSetMismatch
-            | ErrorCode::InvalidCostParam => 1,
+            | ErrorCode::InvalidCostParam
+            | ErrorCode::DigestMismatch => 1,
         }
     }
 }
@@ -972,6 +1052,8 @@ pub enum ErrorStage {
     ParseCastGraph,
     CastGraph,
     Diff,
+    ParseBinary,
+    Digest,
 }
 
 impl ErrorStage {
@@ -993,6 +1075,8 @@ impl ErrorStage {
             ErrorStage::ParseCastGraph => "parse_cast_graph",
             ErrorStage::CastGraph => "cast_graph",
             ErrorStage::Diff => "diff",
+            ErrorStage::ParseBinary => "parse_binary",
+            ErrorStage::Digest => "digest",
         }
     }
 }
@@ -1010,6 +1094,8 @@ pub enum CliUsageReason {
     InvalidInventoryFormat,
     ExtraPositional,
     InvalidIntegerFlag,
+    InvalidArtifactFormat,
+    InvalidSha256,
 }
 
 impl CliUsageReason {
@@ -1025,6 +1111,8 @@ impl CliUsageReason {
             CliUsageReason::InvalidInventoryFormat => "invalid_inventory_format",
             CliUsageReason::ExtraPositional => "extra_positional",
             CliUsageReason::InvalidIntegerFlag => "invalid_integer_flag",
+            CliUsageReason::InvalidArtifactFormat => "invalid_artifact_format",
+            CliUsageReason::InvalidSha256 => "invalid_sha256",
         }
     }
 }
@@ -1077,6 +1165,7 @@ pub enum LimitResource {
     CastPaths,
     CastPathLen,
     CastPlacements,
+    BinaryBytes,
 }
 
 impl LimitResource {
@@ -1101,6 +1190,7 @@ impl LimitResource {
             LimitResource::CastPaths => "cast_paths",
             LimitResource::CastPathLen => "cast_path_len",
             LimitResource::CastPlacements => "cast_placements",
+            LimitResource::BinaryBytes => "binary_bytes",
         }
     }
 }

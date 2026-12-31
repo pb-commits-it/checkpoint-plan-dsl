@@ -3,9 +3,9 @@ use std::fmt::Write as _;
 
 use crate::limits::{MAX_COMPILED_BYTES, MAX_JSON_NODES, MAX_RETAINED_SHAPE_DIMS};
 use crate::model::{
-    CastGraphVerifyReceipt, CompileError, CompiledCastGraphPlan, CompiledPlan, CompiledReshardPlan,
-    ContextValue, ErrorCode, ErrorStage, LimitResource, PlanDiff, ReshardVerifyReceipt,
-    VerifyReceipt,
+    ArtifactInspectReport, CastGraphVerifyReceipt, CompileError, CompiledCastGraphPlan,
+    CompiledPlan, CompiledReshardPlan, ContextValue, ErrorCode, ErrorStage, LimitResource,
+    PlanDiff, ReshardVerifyReceipt, VerifyReceipt,
 };
 
 /// Maximum UTF-8 byte length of any untrusted key, name, or token echoed into an error diagnostic.
@@ -219,6 +219,208 @@ pub(crate) fn check_json_output_caps(
             ],
         )),
     }
+}
+
+pub(crate) fn plan_json_size(plan: &CompiledPlan) -> Option<(usize, u64)> {
+    let add = |acc: &mut usize, n: usize| -> Option<()> {
+        *acc = acc.checked_add(n)?;
+        Some(())
+    };
+    let add_nodes = |acc: &mut u64, n: u64| -> Option<()> {
+        *acc = acc.checked_add(n)?;
+        Some(())
+    };
+
+    let mut bytes = 0usize;
+    let mut nodes = 0u64;
+
+    add(&mut bytes, "{\n".len())?;
+    add(
+        &mut bytes,
+        "  \"schema_version\": ,\n".len() + u64_dec_len(u64::from(plan.schema_version)),
+    )?;
+    add(&mut bytes, "  \"summary\": {\n".len())?;
+    add(
+        &mut bytes,
+        "    \"shard_count\": ,\n".len() + u64_dec_len(plan.summary.shard_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"tensor_count\": ,\n".len() + u64_dec_len(plan.summary.tensor_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_src_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_src_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_dst_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_dst_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_header_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_header_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_pad_bytes\": ,\n".len() + u64_dec_len(plan.summary.total_pad_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_plan_bytes\": \n".len() + u64_dec_len(plan.summary.total_plan_bytes),
+    )?;
+    add(&mut bytes, "  },\n".len())?;
+    add(&mut bytes, "  \"shards\": [\n".len())?;
+    // Root object (1) + 3 keys + schema_version (1) + summary (1 + 14) + shards array (1) = 21
+    add_nodes(&mut nodes, 21)?;
+
+    for (si, shard) in plan.shards.iter().enumerate() {
+        add(&mut bytes, "    {\n".len())?;
+        add(
+            &mut bytes,
+            "      \"shard_index\": ,\n".len() + usize_dec_len(shard.shard_index),
+        )?;
+        add(
+            &mut bytes,
+            "      \"shard_id\": ,\n".len() + escaped_json_str_len(&shard.shard_id)?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"order\": ,\n".len() + escaped_json_str_len(shard.order.as_str())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"align_bytes\": ,\n".len() + u64_dec_len(shard.align_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"end_align_bytes\": ,\n".len() + u64_dec_len(shard.end_align_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"header_bytes\": ,\n".len() + u64_dec_len(shard.header_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"budget_bytes\": ,\n".len() + u64_dec_len(shard.budget_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"tensor_count\": ,\n".len() + u64_dec_len(shard.tensor_count),
+        )?;
+        add(
+            &mut bytes,
+            "      \"src_bytes\": ,\n".len() + u64_dec_len(shard.src_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"payload_bytes\": ,\n".len() + u64_dec_len(shard.payload_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"tail_pad_bytes\": ,\n".len() + u64_dec_len(shard.tail_pad_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"total_pad_bytes\": ,\n".len() + u64_dec_len(shard.total_pad_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"total_bytes\": ,\n".len() + u64_dec_len(shard.total_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"budget_headroom_bytes\": ,\n".len() + u64_dec_len(shard.budget_headroom_bytes),
+        )?;
+        add(&mut bytes, "      \"tensors\": [\n".len())?;
+        // Shard object (1) + 15 keys + 14 scalars + tensors array (1) = 31
+        add_nodes(&mut nodes, 31)?;
+
+        for (ti, t) in shard.tensors.iter().enumerate() {
+            add(&mut bytes, "        {\n".len())?;
+            add(
+                &mut bytes,
+                "          \"name\": ,\n".len() + escaped_json_str_len(&t.name)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"rule_index\": ,\n".len() + usize_dec_len(t.rule_index),
+            )?;
+            add(
+                &mut bytes,
+                "          \"src_dtype\": ,\n".len() + escaped_json_str_len(t.src_dtype.as_str())?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"dst_dtype\": ,\n".len() + escaped_json_str_len(t.dst_dtype.as_str())?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"cast_applied\": ,\n".len() + bool_json_len(t.cast_applied),
+            )?;
+            add(
+                &mut bytes,
+                "          \"shape\": ,\n".len() + u64_array_compact_len(&t.shape)?,
+            )?;
+            add(
+                &mut bytes,
+                "          \"elem_count\": ,\n".len() + u64_dec_len(t.elem_count),
+            )?;
+            add(
+                &mut bytes,
+                "          \"src_bytes\": ,\n".len() + u64_dec_len(t.src_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"dst_bytes\": ,\n".len() + u64_dec_len(t.dst_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"align_bytes\": ,\n".len() + u64_dec_len(t.align_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"pad_before_bytes\": ,\n".len() + u64_dec_len(t.pad_before_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"offset_bytes\": ,\n".len() + u64_dec_len(t.offset_bytes),
+            )?;
+            add(
+                &mut bytes,
+                "          \"end_bytes\": \n".len() + u64_dec_len(t.end_bytes),
+            )?;
+            if ti + 1 < shard.tensors.len() {
+                add(&mut bytes, "        },\n".len())?;
+            } else {
+                add(&mut bytes, "        }\n".len())?;
+            }
+            // Placement object (1) + 13 keys + 12 scalars + shape array
+            add_nodes(
+                &mut nodes,
+                26u64.checked_add(shape_retained_node_count(&t.shape))?,
+            )?;
+        }
+
+        add(&mut bytes, "      ]\n".len())?;
+        if si + 1 < plan.shards.len() {
+            add(&mut bytes, "    },\n".len())?;
+        } else {
+            add(&mut bytes, "    }\n".len())?;
+        }
+    }
+
+    add(&mut bytes, "  ]\n}\n".len())?;
+    Some((bytes, nodes))
+}
+
+/// Renders a `CompiledPlan` after enforcing pre-allocation byte and JSON node caps.
+pub fn render_plan_json_checked(plan: &CompiledPlan) -> Result<String, CompileError> {
+    let (exact_bytes, exact_nodes) = match plan_json_size(plan) {
+        Some((b, n)) => (Some(b), Some(n)),
+        None => (None, None),
+    };
+    let _cap = check_json_output_caps(exact_bytes, exact_nodes)?;
+    Ok(render_plan_json(plan))
 }
 
 /// Renders a `CompiledPlan` in byte-canonical, 2-space-indented JSON with fixed key order and trailing LF.
@@ -1830,6 +2032,41 @@ pub fn render_plan_diff_json(diff: &PlanDiff) -> String {
     render_plan_diff_json_with_cap(diff, cap)
 }
 
+/// Renders a canonical artifact inspection report JSON (`inspect` exit `0`).
+pub fn render_inspect_report_json(report: &ArtifactInspectReport) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"schema_version\": {},", report.schema_version);
+    out.push_str("  \"format\": ");
+    push_escaped_str(&mut out, report.format.as_str());
+    out.push_str(",\n");
+    let _ = writeln!(out, "  \"byte_length\": {},", report.byte_length);
+    out.push_str("  \"sha256\": ");
+    push_escaped_str(&mut out, &report.sha256);
+    out.push_str(",\n");
+    out.push_str("  \"body_sha256\": ");
+    push_opt_str(&mut out, report.body_sha256.as_deref());
+    out.push_str(",\n");
+    let _ = writeln!(
+        out,
+        "  \"plan_schema_version\": {},",
+        report.plan_schema_version
+    );
+    let _ = writeln!(out, "  \"shard_count\": {},", report.shard_count);
+    let _ = writeln!(out, "  \"tensor_count\": {},", report.tensor_count);
+    let _ = writeln!(out, "  \"total_src_bytes\": {},", report.total_src_bytes);
+    let _ = writeln!(out, "  \"total_dst_bytes\": {},", report.total_dst_bytes);
+    let _ = writeln!(
+        out,
+        "  \"total_header_bytes\": {},",
+        report.total_header_bytes
+    );
+    let _ = writeln!(out, "  \"total_pad_bytes\": {},", report.total_pad_bytes);
+    let _ = writeln!(out, "  \"total_plan_bytes\": {}", report.total_plan_bytes);
+    out.push_str("}\n");
+    out
+}
+
 /// Renders a canonical error JSON document (`schema_version = 1`, closed `code`/`stage`/`context` schema).
 pub fn render_error_json(err: &CompileError) -> String {
     let mut out = String::with_capacity(256);
@@ -2084,5 +2321,18 @@ bind exact:w2 from=n_f32 to=n_q8a shard=s0
         let pred = plan_diff_json_bytes(&diff).unwrap();
         let rendered = render_plan_diff_json_checked(&diff).unwrap();
         assert_eq!(rendered.len(), pred);
+    }
+
+    #[test]
+    fn plan_json_size_predictor_matches_exact_bytes_and_pass1_nodes() {
+        let p = "version 1\nshard s0 budget=65536\nassign exact:a shard=s0 cast=bf16\n";
+        let i = "name\tdtype\tshape\na\tf32\t4x8\n";
+        let plan = compile_plan(p, i, InventoryFormat::Tsv).unwrap();
+        let (pred_bytes, pred_nodes) = plan_json_size(&plan).unwrap();
+        let rendered = render_plan_json_checked(&plan).unwrap();
+        assert_eq!(rendered.len(), pred_bytes);
+        let actual_nodes =
+            crate::parse_json::count_compiled_json_nodes(rendered.as_bytes()).unwrap();
+        assert_eq!(actual_nodes, pred_nodes);
     }
 }

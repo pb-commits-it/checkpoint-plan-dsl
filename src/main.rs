@@ -7,17 +7,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use checkpoint_plan_dsl::limits::{
-    read_bounded, BoundedReadError, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES,
+    read_bounded, BoundedReadError, MAX_BINARY_BYTES, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES,
+    MAX_PLAN_BYTES,
 };
 use checkpoint_plan_dsl::{
-    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes, diff_compiled_plans,
-    parse_compiled_plan_for_diff, render_cast_graph_plan_json_checked,
-    render_cast_graph_verify_receipt_json, render_error_json, render_plan_diff_json_checked,
-    render_plan_json, render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
-    render_verify_receipt_json, truncate_error_echo, verify_compiled_cast_graph_bytes,
-    verify_compiled_plan_bytes, verify_compiled_reshard_bytes, CliUsageReason, CompileError,
-    ContextValue, ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
-    MigrationCostParams,
+    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes, convert_artifact_bytes,
+    diff_compiled_plans, encode_plan_binary, inspect_artifact_bytes,
+    parse_compiled_plan_artifact_for_diff, parse_sha256_hex, render_cast_graph_plan_json_checked,
+    render_cast_graph_verify_receipt_json, render_error_json, render_inspect_report_json,
+    render_plan_diff_json_checked, render_plan_json, render_reshard_plan_json_checked,
+    render_reshard_verify_receipt_json, render_verify_receipt_json, truncate_error_echo,
+    verify_compiled_cast_graph_bytes, verify_compiled_plan_artifact_bytes,
+    verify_compiled_reshard_bytes, ArtifactFormat, CliUsageReason, CompileError, ContextValue,
+    ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource, MigrationCostParams,
 };
 
 enum CommandMode {
@@ -25,6 +27,7 @@ enum CommandMode {
         plan: OsString,
         inventory: OsString,
         inventory_format: InventoryFormat,
+        output_format: ArtifactFormat,
         output: Option<OsString>,
     },
     Verify {
@@ -32,6 +35,8 @@ enum CommandMode {
         inventory: OsString,
         compiled: OsString,
         inventory_format: InventoryFormat,
+        compiled_format: ArtifactFormat,
+        expect_sha256: Option<[u8; 32]>,
     },
     Reshard {
         spec: OsString,
@@ -60,9 +65,23 @@ enum CommandMode {
     Diff {
         old: OsString,
         new: OsString,
+        old_format: Option<ArtifactFormat>,
+        new_format: Option<ArtifactFormat>,
         require_same_tensors: bool,
         cost_params: MigrationCostParams,
         output: Option<OsString>,
+    },
+    Convert {
+        input: OsString,
+        from_format: Option<ArtifactFormat>,
+        to_format: ArtifactFormat,
+        expect_sha256: Option<[u8; 32]>,
+        output: Option<OsString>,
+    },
+    Inspect {
+        input: OsString,
+        format: Option<ArtifactFormat>,
+        expect_sha256: Option<[u8; 32]>,
     },
 }
 
@@ -121,6 +140,54 @@ enum Subcommand {
     CastGraph,
     VerifyCastGraph,
     Diff,
+    Convert,
+    Inspect,
+}
+
+fn parse_artifact_format_flag(raw: &OsStr, flag: &str) -> Result<ArtifactFormat, CompileError> {
+    let s = raw.to_str().ok_or_else(|| {
+        cli_err(
+            CliUsageReason::InvalidArtifactFormat,
+            Some(flag),
+            format!("non-UTF-8 value for '{flag}'"),
+        )
+    })?;
+    ArtifactFormat::parse_str(s).ok_or_else(|| {
+        let shown = truncate_error_echo(s);
+        cli_err(
+            CliUsageReason::InvalidArtifactFormat,
+            Some(flag),
+            format!("invalid {flag} '{shown}'; expected 'json' or 'binary'"),
+        )
+    })
+}
+
+fn parse_expect_sha256_flag(raw: &OsStr) -> Result<[u8; 32], CompileError> {
+    let s = raw.to_str().ok_or_else(|| {
+        cli_err(
+            CliUsageReason::InvalidSha256,
+            Some("--expect-sha256"),
+            "non-UTF-8 value for '--expect-sha256'",
+        )
+    })?;
+    parse_sha256_hex(s).ok_or_else(|| {
+        let shown = truncate_error_echo(s);
+        cli_err(
+            CliUsageReason::InvalidSha256,
+            Some("--expect-sha256"),
+            format!(
+                "invalid --expect-sha256 '{shown}'; expected 64 lowercase hexadecimal characters"
+            ),
+        )
+    })
+}
+
+fn infer_verify_compiled_format(path: &OsStr) -> ArtifactFormat {
+    if !is_stdin_arg(path) && path.as_encoded_bytes().ends_with(b".cpd") {
+        ArtifactFormat::Binary
+    } else {
+        ArtifactFormat::Json
+    }
 }
 
 fn parse_cli_strict_u64(raw: &OsStr, flag: &str) -> Result<u64, CompileError> {
@@ -221,6 +288,8 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         "cast-graph" => Subcommand::CastGraph,
         "verify-cast-graph" => Subcommand::VerifyCastGraph,
         "diff" => Subcommand::Diff,
+        "convert" => Subcommand::Convert,
+        "inspect" => Subcommand::Inspect,
         other => {
             let shown = truncate_error_echo(other);
             return Err(cli_err(
@@ -240,12 +309,20 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
     let mut output: Option<OsString> = None;
     let mut diff_old: Option<OsString> = None;
     let mut diff_new: Option<OsString> = None;
+    let mut old_format_raw: Option<OsString> = None;
+    let mut new_format_raw: Option<OsString> = None;
     let mut require_same_tensors = false;
     let mut block_size_raw: Option<OsString> = None;
     let mut read_cost_raw: Option<OsString> = None;
     let mut write_cost_raw: Option<OsString> = None;
     let mut cast_cost_raw: Option<OsString> = None;
     let mut cross_shard_cost_raw: Option<OsString> = None;
+    let mut format_raw: Option<OsString> = None;
+    let mut compiled_format_raw: Option<OsString> = None;
+    let mut expect_sha256_raw: Option<OsString> = None;
+    let mut input_arg: Option<OsString> = None;
+    let mut from_format_raw: Option<OsString> = None;
+    let mut to_format_raw: Option<OsString> = None;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -315,15 +392,26 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
                 Subcommand::Compile
                 | Subcommand::Reshard
                 | Subcommand::CastGraph
-                | Subcommand::Diff,
+                | Subcommand::Diff
+                | Subcommand::Convert,
                 "-o",
             ) => &mut output,
             (
                 Subcommand::Verify | Subcommand::VerifyReshard | Subcommand::VerifyCastGraph,
                 "--compiled",
             ) => &mut compiled,
+            (Subcommand::Compile | Subcommand::Inspect, "--format") => &mut format_raw,
+            (Subcommand::Verify, "--compiled-format") => &mut compiled_format_raw,
+            (Subcommand::Verify | Subcommand::Convert | Subcommand::Inspect, "--expect-sha256") => {
+                &mut expect_sha256_raw
+            }
+            (Subcommand::Convert | Subcommand::Inspect, "--input") => &mut input_arg,
+            (Subcommand::Convert, "--from") => &mut from_format_raw,
+            (Subcommand::Convert, "--to") => &mut to_format_raw,
             (Subcommand::Diff, "--old") => &mut diff_old,
             (Subcommand::Diff, "--new") => &mut diff_new,
+            (Subcommand::Diff, "--old-format") => &mut old_format_raw,
+            (Subcommand::Diff, "--new-format") => &mut new_format_raw,
             (Subcommand::Diff, "--block-size") => &mut block_size_raw,
             (Subcommand::Diff, "--read-cost-per-kib") => &mut read_cost_raw,
             (Subcommand::Diff, "--write-cost-per-kib") => &mut write_cost_raw,
@@ -376,10 +464,15 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             })?;
             check_single_stdin(&[plan.as_os_str(), inventory.as_os_str()])?;
             let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            let output_format = match format_raw {
+                Some(ref raw) => parse_artifact_format_flag(raw, "--format")?,
+                None => ArtifactFormat::Json,
+            };
             Ok(CommandMode::Compile {
                 plan,
                 inventory,
                 inventory_format,
+                output_format,
                 output,
             })
         }
@@ -411,11 +504,21 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
                 compiled.as_os_str(),
             ])?;
             let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            let compiled_format = match compiled_format_raw {
+                Some(ref raw) => parse_artifact_format_flag(raw, "--compiled-format")?,
+                None => infer_verify_compiled_format(compiled.as_os_str()),
+            };
+            let expect_sha256 = match expect_sha256_raw {
+                Some(ref raw) => Some(parse_expect_sha256_flag(raw)?),
+                None => None,
+            };
             Ok(CommandMode::Verify {
                 plan,
                 inventory,
                 compiled,
                 inventory_format,
+                compiled_format,
+                expect_sha256,
             })
         }
         Subcommand::Reshard => {
@@ -569,14 +672,136 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
                 cost_params.cross_shard_cost_per_kib =
                     parse_cli_strict_u64(raw, "--cross-shard-cost-per-kib")?;
             }
+            let old_format = match old_format_raw {
+                Some(ref raw) => Some(parse_artifact_format_flag(raw, "--old-format")?),
+                None => None,
+            };
+            let new_format = match new_format_raw {
+                Some(ref raw) => Some(parse_artifact_format_flag(raw, "--new-format")?),
+                None => None,
+            };
             Ok(CommandMode::Diff {
                 old,
                 new,
+                old_format,
+                new_format,
                 require_same_tensors,
                 cost_params,
                 output,
             })
         }
+        Subcommand::Convert => {
+            let input = input_arg.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--input"),
+                    "missing required flag '--input'",
+                )
+            })?;
+            let to_raw = to_format_raw.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--to"),
+                    "missing required flag '--to'",
+                )
+            })?;
+            let to_format = parse_artifact_format_flag(&to_raw, "--to")?;
+            let from_format = match from_format_raw {
+                Some(ref raw) => Some(parse_artifact_format_flag(raw, "--from")?),
+                None => None,
+            };
+            let expect_sha256 = match expect_sha256_raw {
+                Some(ref raw) => Some(parse_expect_sha256_flag(raw)?),
+                None => None,
+            };
+            Ok(CommandMode::Convert {
+                input,
+                from_format,
+                to_format,
+                expect_sha256,
+                output,
+            })
+        }
+        Subcommand::Inspect => {
+            let input = input_arg.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--input"),
+                    "missing required flag '--input'",
+                )
+            })?;
+            let format = match format_raw {
+                Some(ref raw) => Some(parse_artifact_format_flag(raw, "--format")?),
+                None => None,
+            };
+            let expect_sha256 = match expect_sha256_raw {
+                Some(ref raw) => Some(parse_expect_sha256_flag(raw)?),
+                None => None,
+            };
+            Ok(CommandMode::Inspect {
+                input,
+                format,
+                expect_sha256,
+            })
+        }
+    }
+}
+
+#[cfg(unix)]
+const OPEN_NONBLOCK_FLAG: i32 = {
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+        )
+    ))]
+    {
+        0x800
+    }
+    #[cfg(target_os = "macos")]
+    {
+        0x0004
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+            )
+        ),
+        target_os = "macos"
+    )))]
+    {
+        0
+    }
+};
+
+fn open_input_nonblocking(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_NONBLOCK_FLAG)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
     }
 }
 
@@ -636,7 +861,7 @@ fn read_input_bounded(
         ));
     }
 
-    let file = File::open(path).map_err(|err| {
+    let file = open_input_nonblocking(path).map_err(|err| {
         io_err(
             ErrorStage::IoLimits,
             &display_path,
@@ -872,6 +1097,7 @@ fn run() -> Result<(), CompileError> {
             plan,
             inventory,
             inventory_format,
+            output_format,
             output,
         } => {
             let plan_bytes = read_input_bounded(&plan, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
@@ -881,15 +1107,18 @@ fn run() -> Result<(), CompileError> {
                 LimitResource::InventoryBytes,
             )?;
             let compiled = compile_plan_bytes(&plan_bytes, &inv_bytes, inventory_format)?;
-            let rendered = render_plan_json(&compiled);
+            let out_bytes: Vec<u8> = match output_format {
+                ArtifactFormat::Json => render_plan_json(&compiled).into_bytes(),
+                ArtifactFormat::Binary => encode_plan_binary(&compiled)?,
+            };
             if let Some(out_arg) = output {
                 write_output_atomic(
                     &out_arg,
                     &[plan.as_os_str(), inventory.as_os_str()],
-                    rendered.as_bytes(),
+                    &out_bytes,
                 )?;
             } else {
-                write_stdout_explicit(rendered.as_bytes())?;
+                write_stdout_explicit(&out_bytes)?;
             }
             Ok(())
         }
@@ -898,6 +1127,8 @@ fn run() -> Result<(), CompileError> {
             inventory,
             compiled,
             inventory_format,
+            compiled_format,
+            expect_sha256,
         } => {
             let plan_bytes = read_input_bounded(&plan, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
             let inv_bytes = read_input_bounded(
@@ -905,13 +1136,18 @@ fn run() -> Result<(), CompileError> {
                 MAX_INVENTORY_BYTES,
                 LimitResource::InventoryBytes,
             )?;
-            let compiled_bytes =
-                read_input_bounded(&compiled, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
-            let receipt = verify_compiled_plan_bytes(
+            let (compiled_cap, compiled_res) = match compiled_format {
+                ArtifactFormat::Json => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+                ArtifactFormat::Binary => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+            };
+            let compiled_bytes = read_input_bounded(&compiled, compiled_cap, compiled_res)?;
+            let receipt = verify_compiled_plan_artifact_bytes(
                 &plan_bytes,
                 &inv_bytes,
                 inventory_format,
                 &compiled_bytes,
+                compiled_format,
+                expect_sha256.as_ref(),
             )?;
             let rendered = render_verify_receipt_json(&receipt);
             write_stdout_explicit(rendered.as_bytes())?;
@@ -1018,20 +1254,28 @@ fn run() -> Result<(), CompileError> {
         CommandMode::Diff {
             old,
             new,
+            old_format,
+            new_format,
             require_same_tensors,
             cost_params,
             output,
         } => {
             // Sequential read-decode-drop keeps peak memory bounded well below 256 MiB.
             let old_plan = {
-                let old_bytes =
-                    read_input_bounded(&old, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
-                parse_compiled_plan_for_diff(&old_bytes)?
+                let (cap, res) = match old_format {
+                    Some(ArtifactFormat::Binary) => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+                    _ => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+                };
+                let old_bytes = read_input_bounded(&old, cap, res)?;
+                parse_compiled_plan_artifact_for_diff(&old_bytes, old_format)?
             };
             let new_plan = {
-                let new_bytes =
-                    read_input_bounded(&new, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
-                parse_compiled_plan_for_diff(&new_bytes)?
+                let (cap, res) = match new_format {
+                    Some(ArtifactFormat::Binary) => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+                    _ => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+                };
+                let new_bytes = read_input_bounded(&new, cap, res)?;
+                parse_compiled_plan_artifact_for_diff(&new_bytes, new_format)?
             };
             let diff =
                 diff_compiled_plans(&old_plan, &new_plan, &cost_params, require_same_tensors)?;
@@ -1047,6 +1291,42 @@ fn run() -> Result<(), CompileError> {
             } else {
                 write_stdout_explicit(rendered.as_bytes())?;
             }
+            Ok(())
+        }
+        CommandMode::Convert {
+            input,
+            from_format,
+            to_format,
+            expect_sha256,
+            output,
+        } => {
+            let (cap, res) = match from_format {
+                Some(ArtifactFormat::Binary) => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+                _ => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+            };
+            let in_bytes = read_input_bounded(&input, cap, res)?;
+            let out_bytes =
+                convert_artifact_bytes(&in_bytes, from_format, to_format, expect_sha256.as_ref())?;
+            if let Some(out_arg) = output {
+                write_output_atomic(&out_arg, &[input.as_os_str()], &out_bytes)?;
+            } else {
+                write_stdout_explicit(&out_bytes)?;
+            }
+            Ok(())
+        }
+        CommandMode::Inspect {
+            input,
+            format,
+            expect_sha256,
+        } => {
+            let (cap, res) = match format {
+                Some(ArtifactFormat::Binary) => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+                _ => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+            };
+            let in_bytes = read_input_bounded(&input, cap, res)?;
+            let report = inspect_artifact_bytes(&in_bytes, format, expect_sha256.as_ref())?;
+            let rendered = render_inspect_report_json(&report);
+            write_stdout_explicit(rendered.as_bytes())?;
             Ok(())
         }
     }

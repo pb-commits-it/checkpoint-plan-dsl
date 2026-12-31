@@ -607,6 +607,8 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "invalid_inventory_format",
                     "extra_positional",
                     "invalid_integer_flag",
+                    "invalid_artifact_format",
+                    "invalid_sha256",
                 ]
                 .contains(&r),
                 "unclosed E_CLI_USAGE reason: {r}"
@@ -642,6 +644,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "parse_cast_graph",
                     "cast_graph",
                     "diff",
+                    "parse_binary",
                     "emit",
                 ]
                 .contains(&stage),
@@ -670,6 +673,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "cast_paths",
                     "cast_path_len",
                     "cast_placements",
+                    "binary_bytes",
                 ]
                 .contains(&r),
                 "unclosed E_LIMIT_EXCEEDED resource: {r}"
@@ -709,12 +713,43 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "parse_compiled",
                     "parse_reshard",
                     "parse_cast_graph",
+                    "parse_binary",
+                    "emit",
                 ]
                 .contains(&stage),
                 "unexpected E_UNSUPPORTED_VERSION stage: {stage}"
             );
             assert_eq!(keys, vec!["version"]);
             assert!(ctx.get("version").and_then(TestJson::as_u64).is_some());
+        }
+        "E_BINARY_SYNTAX" => {
+            assert!(
+                ["parse_binary", "emit"].contains(&stage),
+                "unexpected E_BINARY_SYNTAX stage: {stage}"
+            );
+            assert_eq!(keys, vec!["reason"]);
+            let r = ctx.get("reason").and_then(TestJson::as_str).unwrap();
+            assert!(
+                [
+                    "truncated_header",
+                    "invalid_magic",
+                    "reserved_flags",
+                    "length_mismatch",
+                    "truncated_body",
+                    "trailing_bytes",
+                    "invalid_utf8",
+                    "invalid_identifier",
+                    "invalid_enum",
+                    "invalid_shape_len",
+                    "invalid_integer",
+                ]
+                .contains(&r),
+                "unclosed E_BINARY_SYNTAX reason: {r}"
+            );
+        }
+        "E_DIGEST_MISMATCH" => {
+            assert_eq!(stage, "digest");
+            assert_eq!(keys, vec!["expected", "actual"]);
         }
         "E_INT_OVERFLOW" => {
             assert!(

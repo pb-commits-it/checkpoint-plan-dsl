@@ -34,6 +34,8 @@ pub const MAX_SYNTH_TENSOR_NAME_LEN: usize = 272;
 pub const MIN_QUANT_BLOCK_SIZE: u64 = 16;
 pub const MAX_QUANT_BLOCK_SIZE: u64 = 4_096;
 
+pub const MAX_BINARY_BYTES: usize = 33_554_432;
+
 pub const MAX_ALIGN_BYTES: u64 = 16_777_216;
 pub const MAX_HEADER_BYTES: u64 = 67_108_864;
 
