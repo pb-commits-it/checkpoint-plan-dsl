@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="checkpoint-plan-dsl offline compiler and independent u128 verifier architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="960" height="360" fill="url(#bg)" rx="12"/>
+  <text x="480" y="34" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#0f172a">checkpoint-plan-dsl v0.2.0 — Offline Compiler &amp; Independent u128 Verifier</text>
+  <text x="480" y="54" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#475569">Zero External Crates · #![forbid(unsafe_code)] · Checked u64 Layout · Independent u128 Oracles · Pre-Allocation Cap Guards</text>
+
+  <!-- Inputs -->
+  <rect x="28" y="84" width="176" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+  <text x="116" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#0f172a">DSL Specs</text>
+  <text x="116" y="128" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#475569">.shardplan · .reshard · .castgraph</text>
+
+  <rect x="28" y="162" width="176" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+  <text x="116" y="186" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#0f172a">Tensor Inventory</text>
+  <text x="116" y="206" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#475569">JSON / TSV (&lt;= 16 MiB, 65,536)</text>
+
+  <rect x="28" y="240" width="176" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+  <text x="116" y="264" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#0f172a">Out-of-Band Pin</text>
+  <text x="116" y="284" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#475569">--expect-sha256 (64-hex)</text>
+
+  <!-- Compilers -->
+  <rect x="252" y="84" width="212" height="214" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="358" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#1e3a8a">Deterministic Compilers</text>
+  <rect x="268" y="120" width="180" height="36" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="358" y="143" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#1e40af">compile (v1 layout)</text>
+  <rect x="268" y="166" width="180" height="36" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="358" y="189" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#1e40af">reshard (TP x PP x MoE)</text>
+  <rect x="268" y="212" width="180" height="36" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="358" y="235" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#1e40af">cast-graph (Quant DAG)</text>
+  <text x="358" y="276" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#1e3a8a">O(N+R) Bijection · Checked u64</text>
+
+  <!-- Artifacts -->
+  <rect x="510" y="96" width="176" height="90" rx="8" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+  <text x="598" y="122" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#713f12">Canonical Artifacts</text>
+  <text x="598" y="144" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#854d0e">2-space JSON (&lt;= 64 MiB)</text>
+  <text x="598" y="164" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#854d0e">CPD1 Binary (&lt;= 32 MiB)</text>
+
+  <rect x="510" y="206" width="176" height="90" rx="8" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="598" y="232" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#14532d">Codec &amp; Migration</text>
+  <text x="598" y="254" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#166534">convert · inspect (SHA-256)</text>
+  <text x="598" y="274" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#166534">diff (block-aligned cost)</text>
+
+  <!-- Independent Verifiers -->
+  <rect x="732" y="84" width="200" height="214" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="832" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#064e3b">Independent u128 Oracles</text>
+  <rect x="748" y="120" width="168" height="36" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="832" y="143" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#065f46">verify / verify-reshard</text>
+  <rect x="748" y="166" width="168" height="36" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="832" y="189" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#065f46">verify-cast-graph</text>
+  <rect x="748" y="212" width="168" height="36" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="832" y="235" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" fill="#065f46">audit (standalone)</text>
+  <text x="832" y="276" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#064e3b">VmHWM &lt; 256 MiB Closure</text>
+
+  <!-- Arrows -->
+  <line x1="204" y1="113" x2="250" y2="145" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="204" y1="191" x2="250" y2="191" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="204" y1="269" x2="508" y2="258" stroke="#334155" stroke-width="1.4" stroke-dasharray="5,3" marker-end="url(#arrow)"/>
+  <line x1="464" y1="141" x2="508" y2="141" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="686" y1="141" x2="730" y2="141" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="598" y1="186" x2="598" y2="204" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="686" y1="251" x2="730" y2="230" stroke="#334155" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <text x="480" y="336" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">Closed Error Taxonomy · Exit 0 (ok) · Exit 1 (semantic/verify/digest) · Exit 2 (CLI/IO/limits/syntax)</text>
+</svg>

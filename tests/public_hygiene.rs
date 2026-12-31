@@ -38,8 +38,16 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn scanned_public_text_files() -> Vec<PathBuf> {
     let root = manifest_dir();
     let mut files = vec![root.join("README.md"), root.join("Cargo.toml")];
+    let verify_sh = root.join("scripts").join("verify.sh");
+    if verify_sh.is_file() {
+        files.push(verify_sh);
+    }
     collect_rs_files(&root.join("src"), &mut files);
     collect_rs_files(&root.join("tests"), &mut files);
+    let examples_dir = root.join("examples");
+    if examples_dir.is_dir() {
+        collect_rs_files(&examples_dir, &mut files);
+    }
     files
 }
 
@@ -298,5 +306,154 @@ fn license_compatibility_and_large_escaped_key_sanity() {
             ("reason", ContextValue::Str("missing_key".to_string())),
             ("key", ContextValue::Str("schema_version".to_string())),
         ]
+    );
+}
+
+fn contains_inline_event_handler(svg_lower: &str) -> bool {
+    let b = svg_lower.as_bytes();
+    let mut i = 0usize;
+    while i + 3 < b.len() {
+        let prev_is_word = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if !prev_is_word && b[i] == b'o' && b[i + 1] == b'n' && b[i + 2].is_ascii_alphabetic() {
+            let mut j = i + 3;
+            while j < b.len() && b[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'=' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_non_fragment_href(svg: &str) -> bool {
+    let lower = svg.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for attr in ["href=", "xlink:href="] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(attr) {
+            let start = search_from + rel;
+            let prev_ok =
+                start == 0 || bytes[start - 1].is_ascii_whitespace() || bytes[start - 1] == b'<';
+            let val_pos = start + attr.len();
+            search_from = val_pos;
+            if !prev_ok {
+                continue;
+            }
+            let rest = svg[val_pos..].trim_start();
+            let val = if let Some(after_q) = rest.strip_prefix('"') {
+                after_q.split('"').next().unwrap_or("")
+            } else if let Some(after_q) = rest.strip_prefix('\'') {
+                after_q.split('\'').next().unwrap_or("")
+            } else {
+                rest.split_whitespace().next().unwrap_or("")
+            };
+            if !val.starts_with('#') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn static_svg_plates_are_renderable_and_sanitized() {
+    let root = manifest_dir();
+    let readme = fs::read_to_string(root.join("README.md")).expect("read README.md");
+    let plates = [
+        "docs/assets/architecture-pipeline.svg",
+        "docs/assets/reshard-topology.svg",
+        "docs/assets/cast-graph-layout.svg",
+    ];
+    let allowed_xmlns = "xmlns=\"http://www.w3.org/2000/svg\"";
+
+    for rel in plates {
+        assert!(
+            readme.contains(rel),
+            "README.md must embed static SVG plate '{rel}'"
+        );
+        let full = root.join(rel);
+        let meta =
+            fs::symlink_metadata(&full).unwrap_or_else(|e| panic!("missing SVG plate {rel}: {e}"));
+        assert!(meta.file_type().is_file(), "{rel} must be a regular file");
+
+        let svg = fs::read_to_string(&full).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let trimmed = svg.trim();
+        assert!(
+            trimmed.starts_with("<svg ") && trimmed.ends_with("</svg>"),
+            "{rel} must have well-formed <svg ...>...</svg> root"
+        );
+        assert!(
+            svg.contains(allowed_xmlns),
+            "{rel} must declare exact {allowed_xmlns} for standalone rendering"
+        );
+
+        // Strip the exact allowed xmlns declaration once; no other external/data/script URIs permitted.
+        let without_xmlns = svg.replacen(allowed_xmlns, "", 1);
+        let lower_stripped = without_xmlns.to_ascii_lowercase();
+        for forbidden_uri in ["http://", "https://", "data:", "javascript:"] {
+            assert!(
+                !lower_stripped.contains(forbidden_uri),
+                "{rel} contains forbidden URI scheme '{forbidden_uri}'"
+            );
+        }
+
+        let lower_full = svg.to_ascii_lowercase();
+        for forbidden_tag in ["<script", "<foreignobject", "<!doctype", "<!entity"] {
+            assert!(
+                !lower_full.contains(forbidden_tag),
+                "{rel} contains forbidden active/XXE construct '{forbidden_tag}'"
+            );
+        }
+        assert!(
+            !contains_inline_event_handler(&lower_full),
+            "{rel} contains forbidden inline on*= event handler attribute"
+        );
+        assert!(
+            !has_non_fragment_href(&svg),
+            "{rel} contains href or xlink:href not starting with '#'"
+        );
+    }
+}
+
+#[test]
+fn strict_tree_allowlist_is_opt_in_and_skips_git_file_or_dir() {
+    let root = manifest_dir();
+    if std::env::var("CPD_STRICT_TREE").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let allowed = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "LICENSE",
+        "README.md",
+        ".gitignore",
+        "src",
+        "tests",
+        "scripts",
+        "examples",
+        "docs",
+    ];
+    let mut unexpected = Vec::new();
+    for entry in fs::read_dir(root).expect("read_dir repo root") {
+        let entry = entry.expect("read_dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Always skip .git whether it is a directory (clone) or regular file (worktree)
+        if name == ".git" {
+            continue;
+        }
+        if !allowed.contains(&name.as_str()) {
+            unexpected.push(name);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unexpected top-level entries under CPD_STRICT_TREE=1: {unexpected:?}"
     );
 }

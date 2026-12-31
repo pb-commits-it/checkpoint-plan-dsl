@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="TP x PP x MoE-EP resharding topology and interval conservation">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <rect id="rank-box" width="160" height="44" rx="6"/>
+  </defs>
+  <rect x="0" y="0" width="960" height="360" fill="#f8fafc" rx="12"/>
+  <text x="480" y="34" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700" fill="#0f172a">3D Parallel Resharding: TP x PP x MoE-EP Conservation</text>
+  <text x="480" y="54" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#475569">Canonical 4-Digit Rank IDs (pp0000-tp0000-ep0000) · Exact [0, dim) Partition · sum(slice.elem_count) == src_elem_count * replica_factor</text>
+
+  <!-- Source Tensors -->
+  <rect x="28" y="84" width="236" height="224" rx="10" fill="#ffffff" stroke="#475569" stroke-width="1.5"/>
+  <text x="146" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#0f172a">Source Inventory</text>
+
+  <rect x="44" y="122" width="204" height="36" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+  <text x="146" y="145" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#1e3a8a">replicate: norm.w [H]</text>
+
+  <rect x="44" y="168" width="204" height="36" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="146" y="191" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#14532d">tp_split: attn.qkv [0..7)</text>
+
+  <rect x="44" y="214" width="204" height="36" rx="6" fill="#fef3c7" stroke="#d97706"/>
+  <text x="146" y="237" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#78350f">moe_expert: moe.e.gate</text>
+
+  <rect x="44" y="260" width="204" height="36" rx="6" fill="#fae8ff" stroke="#9333ea"/>
+  <text x="146" y="283" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#581c87">moe_split: moe.e.up (1:1)</text>
+
+  <!-- PP Stage 0 -->
+  <rect x="316" y="84" width="290" height="224" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="461" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#1e3a8a">PP Stage 0 (tp=2, ep=2)</text>
+
+  <use href="#rank-box" x="332" y="122" fill="#ffffff" stroke="#3b82f6"/>
+  <text x="412" y="140" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#1e3a8a">pp0000-tp0000-ep0000</text>
+  <text x="412" y="156" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#334155">norm + qkv[0..4) + exp0</text>
+
+  <use href="#rank-box" x="332" y="176" fill="#ffffff" stroke="#3b82f6"/>
+  <text x="412" y="194" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#1e3a8a">pp0000-tp0000-ep0001</text>
+  <text x="412" y="210" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#334155">norm + qkv[0..4) + exp1</text>
+
+  <use href="#rank-box" x="332" y="230" fill="#ffffff" stroke="#3b82f6"/>
+  <text x="412" y="248" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#1e3a8a">pp0000-tp0001-ep0000</text>
+  <text x="412" y="264" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#334155">norm + qkv[4..7) + exp0</text>
+
+  <rect x="502" y="122" width="92" height="152" rx="6" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="548" y="146" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#0f172a">Balanced</text>
+  <text x="548" y="164" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#16a34a">[0, 4) w=4</text>
+  <text x="548" y="182" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#16a34a">[4, 7) w=3</text>
+  <text x="548" y="206" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#475569">0 gaps</text>
+  <text x="548" y="222" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#475569">0 overlaps</text>
+  <text x="548" y="246" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#64748b">replica_factor</text>
+  <text x="548" y="260" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#1e3a8a">1 | tp | ep | tp*ep</text>
+
+  <!-- Verifier Box -->
+  <rect x="656" y="84" width="276" height="224" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="794" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#064e3b">u128 Conservation Oracle</text>
+  <text x="674" y="138" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">1. Pre-alloc slice count &lt;= 32,768</text>
+  <text x="674" y="164" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">2. Source bijection &amp; rule hits</text>
+  <text x="674" y="190" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">3. ep_rank == eid / (E / ep)</text>
+  <text x="674" y="216" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">4. Contiguous [0, dim) slices</text>
+  <text x="674" y="242" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">5. u128 elem &amp; byte conservation</text>
+  <text x="674" y="268" font-family="ui-monospace, monospace" font-size="11" fill="#065f46">6. Budget, padding &amp; alignment</text>
+  <text x="794" y="296" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#047857">Closure: &lt;= 64 MiB JSON · &lt; 256 MiB VmHWM</text>
+
+  <!-- Arrows -->
+  <line x1="264" y1="196" x2="314" y2="196" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="606" y1="196" x2="654" y2="196" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <text x="480" y="338" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">Deterministic slice_name = "{source_tensor}:ppPPPP.tpTTTT.epEEEE" (&lt;= 280 bytes)</text>
+</svg>
