@@ -656,6 +656,160 @@ pub struct CastGraphVerifyReceipt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationCostParams {
+    pub block_size: u64,
+    pub read_cost_per_kib: u64,
+    pub write_cost_per_kib: u64,
+    pub cast_cost_per_kib: u64,
+    pub cross_shard_cost_per_kib: u64,
+}
+
+impl Default for MigrationCostParams {
+    fn default() -> Self {
+        Self {
+            block_size: 4096,
+            read_cost_per_kib: 1,
+            write_cost_per_kib: 2,
+            cast_cost_per_kib: 4,
+            cross_shard_cost_per_kib: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TensorDiffKind {
+    Identical,
+    OffsetShifted,
+    MovedShard,
+    RecastedInShard,
+    MovedAndRecasted,
+    Reshaped,
+    Added,
+    Removed,
+}
+
+impl TensorDiffKind {
+    pub const ALL: [TensorDiffKind; 8] = [
+        TensorDiffKind::Identical,
+        TensorDiffKind::OffsetShifted,
+        TensorDiffKind::MovedShard,
+        TensorDiffKind::RecastedInShard,
+        TensorDiffKind::MovedAndRecasted,
+        TensorDiffKind::Reshaped,
+        TensorDiffKind::Added,
+        TensorDiffKind::Removed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TensorDiffKind::Identical => "identical",
+            TensorDiffKind::OffsetShifted => "offset_shifted",
+            TensorDiffKind::MovedShard => "moved_shard",
+            TensorDiffKind::RecastedInShard => "recasted_in_shard",
+            TensorDiffKind::MovedAndRecasted => "moved_and_recasted",
+            TensorDiffKind::Reshaped => "reshaped",
+            TensorDiffKind::Added => "added",
+            TensorDiffKind::Removed => "removed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShardDiffStatus {
+    Unchanged,
+    Modified,
+    Added,
+    Removed,
+}
+
+impl ShardDiffStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ShardDiffStatus::Unchanged => "unchanged",
+            ShardDiffStatus::Modified => "modified",
+            ShardDiffStatus::Added => "added",
+            ShardDiffStatus::Removed => "removed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorDiffEntry {
+    pub name: String,
+    pub kind: TensorDiffKind,
+    pub old_shard: Option<String>,
+    pub new_shard: Option<String>,
+    pub old_dtype: Option<DType>,
+    pub new_dtype: Option<DType>,
+    pub old_dst_bytes: u64,
+    pub new_dst_bytes: u64,
+    pub aligned_read_bytes: u64,
+    pub aligned_write_bytes: u64,
+    pub read_blocks: u64,
+    pub write_blocks: u64,
+    pub cast_in_bytes: u64,
+    pub cast_out_bytes: u64,
+    pub cross_shard_bytes: u64,
+    pub reclaimed_bytes: u64,
+    pub shard_rewritten: bool,
+    pub estimated_cost_units: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardDiffEntry {
+    pub shard_id: String,
+    pub status: ShardDiffStatus,
+    pub reusable: bool,
+    pub old_total_bytes: u64,
+    pub new_total_bytes: u64,
+    pub growth_bytes: u64,
+    pub shrink_bytes: u64,
+    pub old_tensor_count: u64,
+    pub new_tensor_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanDiffSummary {
+    pub old_shard_count: u64,
+    pub new_shard_count: u64,
+    pub reusable_shards: u64,
+    pub rewritten_shards: u64,
+    pub removed_shards: u64,
+    pub old_tensor_count: u64,
+    pub new_tensor_count: u64,
+    pub identical_tensors: u64,
+    pub offset_shifted_tensors: u64,
+    pub moved_shard_tensors: u64,
+    pub recasted_in_shard_tensors: u64,
+    pub moved_and_recasted_tensors: u64,
+    pub reshaped_tensors: u64,
+    pub added_tensors: u64,
+    pub removed_tensors: u64,
+    pub old_total_plan_bytes: u64,
+    pub new_total_plan_bytes: u64,
+    pub total_growth_bytes: u64,
+    pub total_shrink_bytes: u64,
+    pub total_aligned_read_bytes: u64,
+    pub total_aligned_write_bytes: u64,
+    pub total_read_blocks: u64,
+    pub total_write_blocks: u64,
+    pub total_cast_in_bytes: u64,
+    pub total_cast_out_bytes: u64,
+    pub total_cross_shard_bytes: u64,
+    pub total_reclaimed_bytes: u64,
+    pub estimated_cost_units: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanDiff {
+    pub schema_version: u32,
+    pub cost_params: MigrationCostParams,
+    pub summary: PlanDiffSummary,
+    pub shards: Vec<ShardDiffEntry>,
+    pub tensors: Vec<TensorDiffEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     CliUsage,
     IoError,
@@ -698,6 +852,8 @@ pub enum ErrorCode {
     DuplicateEdge,
     InvalidQuantConfig,
     SynthNameCollision,
+    DiffTensorSetMismatch,
+    InvalidCostParam,
 }
 
 impl ErrorCode {
@@ -744,6 +900,8 @@ impl ErrorCode {
             ErrorCode::DuplicateEdge => "E_DUPLICATE_EDGE",
             ErrorCode::InvalidQuantConfig => "E_INVALID_QUANT_CONFIG",
             ErrorCode::SynthNameCollision => "E_SYNTH_NAME_COLLISION",
+            ErrorCode::DiffTensorSetMismatch => "E_DIFF_TENSOR_SET_MISMATCH",
+            ErrorCode::InvalidCostParam => "E_INVALID_COST_PARAM",
         }
     }
 
@@ -789,7 +947,9 @@ impl ErrorCode {
             | ErrorCode::DuplicateNode
             | ErrorCode::DuplicateEdge
             | ErrorCode::InvalidQuantConfig
-            | ErrorCode::SynthNameCollision => 1,
+            | ErrorCode::SynthNameCollision
+            | ErrorCode::DiffTensorSetMismatch
+            | ErrorCode::InvalidCostParam => 1,
         }
     }
 }
@@ -811,6 +971,7 @@ pub enum ErrorStage {
     Reshard,
     ParseCastGraph,
     CastGraph,
+    Diff,
 }
 
 impl ErrorStage {
@@ -831,6 +992,7 @@ impl ErrorStage {
             ErrorStage::Reshard => "reshard",
             ErrorStage::ParseCastGraph => "parse_cast_graph",
             ErrorStage::CastGraph => "cast_graph",
+            ErrorStage::Diff => "diff",
         }
     }
 }
@@ -847,6 +1009,7 @@ pub enum CliUsageReason {
     MissingInventoryFormat,
     InvalidInventoryFormat,
     ExtraPositional,
+    InvalidIntegerFlag,
 }
 
 impl CliUsageReason {
@@ -861,6 +1024,7 @@ impl CliUsageReason {
             CliUsageReason::MissingInventoryFormat => "missing_inventory_format",
             CliUsageReason::InvalidInventoryFormat => "invalid_inventory_format",
             CliUsageReason::ExtraPositional => "extra_positional",
+            CliUsageReason::InvalidIntegerFlag => "invalid_integer_flag",
         }
     }
 }

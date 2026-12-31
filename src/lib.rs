@@ -2,6 +2,7 @@
 
 mod cast_graph;
 mod compiler;
+mod diff;
 mod emit;
 pub mod limits;
 pub mod model;
@@ -12,10 +13,12 @@ mod reshard;
 mod verifier;
 
 pub use compiler::align_up_checked;
+pub use diff::{aligned_extent_bytes_checked, diff_compiled_plans};
 pub use emit::{
     render_cast_graph_plan_json, render_cast_graph_plan_json_checked,
-    render_cast_graph_verify_receipt_json, render_error_json, render_plan_json,
-    render_reshard_plan_json, render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_cast_graph_verify_receipt_json, render_error_json, render_plan_diff_json,
+    render_plan_diff_json_checked, render_plan_json, render_reshard_plan_json,
+    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
     render_verify_receipt_json, truncate_error_echo, MAX_ERROR_ECHO_BYTES,
 };
 pub use model::*;
@@ -258,4 +261,24 @@ pub fn verify_compiled_cast_graph_json(
         inventory_format,
         compiled_json.as_bytes(),
     )
+}
+
+/// Parses and sanity-checks a compiled plan JSON buffer for incremental diffing.
+pub fn parse_compiled_plan_for_diff(bytes: &[u8]) -> Result<CompiledPlan, CompileError> {
+    check_byte_cap(bytes, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+    let plan = parse_json::parse_compiled_json(bytes)?;
+    diff::sanity_check_plan_for_diff(&plan)?;
+    Ok(plan)
+}
+
+/// Parses two compiled JSON plans and computes a deterministic incremental migration diff.
+pub fn diff_compiled_plan_bytes(
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    params: &MigrationCostParams,
+    require_same_tensors: bool,
+) -> Result<PlanDiff, CompileError> {
+    let old_plan = parse_compiled_plan_for_diff(old_bytes)?;
+    let new_plan = parse_compiled_plan_for_diff(new_bytes)?;
+    diff::diff_compiled_plans(&old_plan, &new_plan, params, require_same_tensors)
 }

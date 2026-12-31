@@ -606,6 +606,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "missing_inventory_format",
                     "invalid_inventory_format",
                     "extra_positional",
+                    "invalid_integer_flag",
                 ]
                 .contains(&r),
                 "unclosed E_CLI_USAGE reason: {r}"
@@ -640,6 +641,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "reshard",
                     "parse_cast_graph",
                     "cast_graph",
+                    "diff",
                     "emit",
                 ]
                 .contains(&stage),
@@ -716,7 +718,15 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
         }
         "E_INT_OVERFLOW" => {
             assert!(
-                ["validate_defs", "cast", "layout", "reshard", "cast_graph"].contains(&stage),
+                [
+                    "validate_defs",
+                    "cast",
+                    "layout",
+                    "reshard",
+                    "cast_graph",
+                    "diff",
+                ]
+                .contains(&stage),
                 "unexpected E_INT_OVERFLOW stage: {stage}"
             );
             assert!(
@@ -730,10 +740,25 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
         }
         "E_DUPLICATE_SHARD" => {
             assert!(
-                ["validate_defs", "reshard", "cast_graph"].contains(&stage),
+                ["validate_defs", "reshard", "cast_graph", "diff"].contains(&stage),
                 "unexpected E_DUPLICATE_SHARD stage: {stage}"
             );
             assert_eq!(keys, vec!["shard_id"]);
+        }
+        "E_DUPLICATE_TENSOR" => {
+            assert!(
+                ["validate_defs", "diff"].contains(&stage),
+                "unexpected E_DUPLICATE_TENSOR stage: {stage}"
+            );
+            assert_eq!(keys, vec!["tensor"]);
+        }
+        "E_DIFF_TENSOR_SET_MISMATCH" => {
+            assert_eq!(stage, "diff");
+            assert_eq!(keys, vec!["added", "removed"]);
+        }
+        "E_INVALID_COST_PARAM" => {
+            assert_eq!(stage, "diff");
+            assert_eq!(keys, vec!["param"]);
         }
         "E_CAST_GRAPH_CYCLE" => {
             assert_eq!(stage, "cast_graph");

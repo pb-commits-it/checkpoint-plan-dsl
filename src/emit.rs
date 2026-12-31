@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 use crate::limits::{MAX_COMPILED_BYTES, MAX_JSON_NODES, MAX_RETAINED_SHAPE_DIMS};
 use crate::model::{
     CastGraphVerifyReceipt, CompileError, CompiledCastGraphPlan, CompiledPlan, CompiledReshardPlan,
-    ContextValue, ErrorCode, ErrorStage, LimitResource, ReshardVerifyReceipt, VerifyReceipt,
+    ContextValue, ErrorCode, ErrorStage, LimitResource, PlanDiff, ReshardVerifyReceipt,
+    VerifyReceipt,
 };
 
 /// Maximum UTF-8 byte length of any untrusted key, name, or token echoed into an error diagnostic.
@@ -148,6 +149,38 @@ pub(crate) fn str_array_compact_len(items: &[String]) -> Option<usize> {
 pub(crate) fn shape_retained_node_count(nums: &[u64]) -> u64 {
     // Pass 1 streams plain unsigned shape dims past MAX_RETAINED_SHAPE_DIMS.
     1u64 + (nums.len().min(MAX_RETAINED_SHAPE_DIMS) as u64)
+}
+
+fn push_opt_str(out: &mut String, val: Option<&str>) {
+    match val {
+        Some(s) => push_escaped_str(out, s),
+        None => out.push_str("null"),
+    }
+}
+
+pub(crate) fn opt_str_json_len(val: Option<&str>) -> Option<usize> {
+    match val {
+        Some(s) => escaped_json_str_len(s),
+        None => Some(4),
+    }
+}
+
+pub(crate) fn check_json_bytes_cap(exact_bytes: Option<usize>) -> Result<usize, CompileError> {
+    match exact_bytes {
+        Some(b) if b <= MAX_COMPILED_BYTES => Ok(b),
+        _ => Err(CompileError::new(
+            ErrorCode::LimitExceeded,
+            ErrorStage::Emit,
+            format!("rendered JSON exceeded output_bytes limit of {MAX_COMPILED_BYTES}"),
+            vec![
+                (
+                    "resource",
+                    ContextValue::Str(LimitResource::OutputBytes.as_str().to_string()),
+                ),
+                ("limit", ContextValue::U64(MAX_COMPILED_BYTES as u64)),
+            ],
+        )),
+    }
 }
 
 pub(crate) fn check_json_output_caps(
@@ -1300,6 +1333,503 @@ pub fn render_cast_graph_verify_receipt_json(receipt: &CastGraphVerifyReceipt) -
     out
 }
 
+pub(crate) fn plan_diff_json_bytes(diff: &PlanDiff) -> Option<usize> {
+    let add = |acc: &mut usize, n: usize| -> Option<()> {
+        *acc = acc.checked_add(n)?;
+        Some(())
+    };
+    let mut bytes = 0usize;
+
+    add(&mut bytes, "{\n".len())?;
+    add(
+        &mut bytes,
+        "  \"schema_version\": ,\n".len() + u64_dec_len(u64::from(diff.schema_version)),
+    )?;
+    add(&mut bytes, "  \"cost_params\": {\n".len())?;
+    add(
+        &mut bytes,
+        "    \"block_size\": ,\n".len() + u64_dec_len(diff.cost_params.block_size),
+    )?;
+    add(
+        &mut bytes,
+        "    \"read_cost_per_kib\": ,\n".len() + u64_dec_len(diff.cost_params.read_cost_per_kib),
+    )?;
+    add(
+        &mut bytes,
+        "    \"write_cost_per_kib\": ,\n".len() + u64_dec_len(diff.cost_params.write_cost_per_kib),
+    )?;
+    add(
+        &mut bytes,
+        "    \"cast_cost_per_kib\": ,\n".len() + u64_dec_len(diff.cost_params.cast_cost_per_kib),
+    )?;
+    add(
+        &mut bytes,
+        "    \"cross_shard_cost_per_kib\": \n".len()
+            + u64_dec_len(diff.cost_params.cross_shard_cost_per_kib),
+    )?;
+    add(&mut bytes, "  },\n".len())?;
+
+    let s = &diff.summary;
+    add(&mut bytes, "  \"summary\": {\n".len())?;
+    add(
+        &mut bytes,
+        "    \"old_shard_count\": ,\n".len() + u64_dec_len(s.old_shard_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"new_shard_count\": ,\n".len() + u64_dec_len(s.new_shard_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"reusable_shards\": ,\n".len() + u64_dec_len(s.reusable_shards),
+    )?;
+    add(
+        &mut bytes,
+        "    \"rewritten_shards\": ,\n".len() + u64_dec_len(s.rewritten_shards),
+    )?;
+    add(
+        &mut bytes,
+        "    \"removed_shards\": ,\n".len() + u64_dec_len(s.removed_shards),
+    )?;
+    add(
+        &mut bytes,
+        "    \"old_tensor_count\": ,\n".len() + u64_dec_len(s.old_tensor_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"new_tensor_count\": ,\n".len() + u64_dec_len(s.new_tensor_count),
+    )?;
+    add(
+        &mut bytes,
+        "    \"identical_tensors\": ,\n".len() + u64_dec_len(s.identical_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"offset_shifted_tensors\": ,\n".len() + u64_dec_len(s.offset_shifted_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"moved_shard_tensors\": ,\n".len() + u64_dec_len(s.moved_shard_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"recasted_in_shard_tensors\": ,\n".len() + u64_dec_len(s.recasted_in_shard_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"moved_and_recasted_tensors\": ,\n".len() + u64_dec_len(s.moved_and_recasted_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"reshaped_tensors\": ,\n".len() + u64_dec_len(s.reshaped_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"added_tensors\": ,\n".len() + u64_dec_len(s.added_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"removed_tensors\": ,\n".len() + u64_dec_len(s.removed_tensors),
+    )?;
+    add(
+        &mut bytes,
+        "    \"old_total_plan_bytes\": ,\n".len() + u64_dec_len(s.old_total_plan_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"new_total_plan_bytes\": ,\n".len() + u64_dec_len(s.new_total_plan_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_growth_bytes\": ,\n".len() + u64_dec_len(s.total_growth_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_shrink_bytes\": ,\n".len() + u64_dec_len(s.total_shrink_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_aligned_read_bytes\": ,\n".len() + u64_dec_len(s.total_aligned_read_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_aligned_write_bytes\": ,\n".len() + u64_dec_len(s.total_aligned_write_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_read_blocks\": ,\n".len() + u64_dec_len(s.total_read_blocks),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_write_blocks\": ,\n".len() + u64_dec_len(s.total_write_blocks),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_cast_in_bytes\": ,\n".len() + u64_dec_len(s.total_cast_in_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_cast_out_bytes\": ,\n".len() + u64_dec_len(s.total_cast_out_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_cross_shard_bytes\": ,\n".len() + u64_dec_len(s.total_cross_shard_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"total_reclaimed_bytes\": ,\n".len() + u64_dec_len(s.total_reclaimed_bytes),
+    )?;
+    add(
+        &mut bytes,
+        "    \"estimated_cost_units\": \n".len() + u64_dec_len(s.estimated_cost_units),
+    )?;
+    add(&mut bytes, "  },\n".len())?;
+
+    add(&mut bytes, "  \"shards\": [\n".len())?;
+    for (si, sh) in diff.shards.iter().enumerate() {
+        add(&mut bytes, "    {\n".len())?;
+        add(
+            &mut bytes,
+            "      \"shard_id\": ,\n".len() + escaped_json_str_len(&sh.shard_id)?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"status\": ,\n".len() + escaped_json_str_len(sh.status.as_str())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"reusable\": ,\n".len() + bool_json_len(sh.reusable),
+        )?;
+        add(
+            &mut bytes,
+            "      \"old_total_bytes\": ,\n".len() + u64_dec_len(sh.old_total_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"new_total_bytes\": ,\n".len() + u64_dec_len(sh.new_total_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"growth_bytes\": ,\n".len() + u64_dec_len(sh.growth_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"shrink_bytes\": ,\n".len() + u64_dec_len(sh.shrink_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"old_tensor_count\": ,\n".len() + u64_dec_len(sh.old_tensor_count),
+        )?;
+        add(
+            &mut bytes,
+            "      \"new_tensor_count\": \n".len() + u64_dec_len(sh.new_tensor_count),
+        )?;
+        if si + 1 < diff.shards.len() {
+            add(&mut bytes, "    },\n".len())?;
+        } else {
+            add(&mut bytes, "    }\n".len())?;
+        }
+    }
+    add(&mut bytes, "  ],\n".len())?;
+
+    add(&mut bytes, "  \"tensors\": [\n".len())?;
+    for (ti, t) in diff.tensors.iter().enumerate() {
+        add(&mut bytes, "    {\n".len())?;
+        add(
+            &mut bytes,
+            "      \"name\": ,\n".len() + escaped_json_str_len(&t.name)?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"kind\": ,\n".len() + escaped_json_str_len(t.kind.as_str())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"old_shard\": ,\n".len() + opt_str_json_len(t.old_shard.as_deref())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"new_shard\": ,\n".len() + opt_str_json_len(t.new_shard.as_deref())?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"old_dtype\": ,\n".len() + opt_str_json_len(t.old_dtype.map(|d| d.as_str()))?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"new_dtype\": ,\n".len() + opt_str_json_len(t.new_dtype.map(|d| d.as_str()))?,
+        )?;
+        add(
+            &mut bytes,
+            "      \"old_dst_bytes\": ,\n".len() + u64_dec_len(t.old_dst_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"new_dst_bytes\": ,\n".len() + u64_dec_len(t.new_dst_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"aligned_read_bytes\": ,\n".len() + u64_dec_len(t.aligned_read_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"aligned_write_bytes\": ,\n".len() + u64_dec_len(t.aligned_write_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"read_blocks\": ,\n".len() + u64_dec_len(t.read_blocks),
+        )?;
+        add(
+            &mut bytes,
+            "      \"write_blocks\": ,\n".len() + u64_dec_len(t.write_blocks),
+        )?;
+        add(
+            &mut bytes,
+            "      \"cast_in_bytes\": ,\n".len() + u64_dec_len(t.cast_in_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"cast_out_bytes\": ,\n".len() + u64_dec_len(t.cast_out_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"cross_shard_bytes\": ,\n".len() + u64_dec_len(t.cross_shard_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"reclaimed_bytes\": ,\n".len() + u64_dec_len(t.reclaimed_bytes),
+        )?;
+        add(
+            &mut bytes,
+            "      \"shard_rewritten\": ,\n".len() + bool_json_len(t.shard_rewritten),
+        )?;
+        add(
+            &mut bytes,
+            "      \"estimated_cost_units\": \n".len() + u64_dec_len(t.estimated_cost_units),
+        )?;
+        if ti + 1 < diff.tensors.len() {
+            add(&mut bytes, "    },\n".len())?;
+        } else {
+            add(&mut bytes, "    }\n".len())?;
+        }
+    }
+    add(&mut bytes, "  ]\n}\n".len())?;
+
+    Some(bytes)
+}
+
+fn render_plan_diff_json_with_cap(diff: &PlanDiff, capacity: usize) -> String {
+    let mut out = String::with_capacity(capacity);
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"schema_version\": {},", diff.schema_version);
+    out.push_str("  \"cost_params\": {\n");
+    let _ = writeln!(out, "    \"block_size\": {},", diff.cost_params.block_size);
+    let _ = writeln!(
+        out,
+        "    \"read_cost_per_kib\": {},",
+        diff.cost_params.read_cost_per_kib
+    );
+    let _ = writeln!(
+        out,
+        "    \"write_cost_per_kib\": {},",
+        diff.cost_params.write_cost_per_kib
+    );
+    let _ = writeln!(
+        out,
+        "    \"cast_cost_per_kib\": {},",
+        diff.cost_params.cast_cost_per_kib
+    );
+    let _ = writeln!(
+        out,
+        "    \"cross_shard_cost_per_kib\": {}",
+        diff.cost_params.cross_shard_cost_per_kib
+    );
+    out.push_str("  },\n");
+
+    let s = &diff.summary;
+    out.push_str("  \"summary\": {\n");
+    let _ = writeln!(out, "    \"old_shard_count\": {},", s.old_shard_count);
+    let _ = writeln!(out, "    \"new_shard_count\": {},", s.new_shard_count);
+    let _ = writeln!(out, "    \"reusable_shards\": {},", s.reusable_shards);
+    let _ = writeln!(out, "    \"rewritten_shards\": {},", s.rewritten_shards);
+    let _ = writeln!(out, "    \"removed_shards\": {},", s.removed_shards);
+    let _ = writeln!(out, "    \"old_tensor_count\": {},", s.old_tensor_count);
+    let _ = writeln!(out, "    \"new_tensor_count\": {},", s.new_tensor_count);
+    let _ = writeln!(out, "    \"identical_tensors\": {},", s.identical_tensors);
+    let _ = writeln!(
+        out,
+        "    \"offset_shifted_tensors\": {},",
+        s.offset_shifted_tensors
+    );
+    let _ = writeln!(
+        out,
+        "    \"moved_shard_tensors\": {},",
+        s.moved_shard_tensors
+    );
+    let _ = writeln!(
+        out,
+        "    \"recasted_in_shard_tensors\": {},",
+        s.recasted_in_shard_tensors
+    );
+    let _ = writeln!(
+        out,
+        "    \"moved_and_recasted_tensors\": {},",
+        s.moved_and_recasted_tensors
+    );
+    let _ = writeln!(out, "    \"reshaped_tensors\": {},", s.reshaped_tensors);
+    let _ = writeln!(out, "    \"added_tensors\": {},", s.added_tensors);
+    let _ = writeln!(out, "    \"removed_tensors\": {},", s.removed_tensors);
+    let _ = writeln!(
+        out,
+        "    \"old_total_plan_bytes\": {},",
+        s.old_total_plan_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"new_total_plan_bytes\": {},",
+        s.new_total_plan_bytes
+    );
+    let _ = writeln!(out, "    \"total_growth_bytes\": {},", s.total_growth_bytes);
+    let _ = writeln!(out, "    \"total_shrink_bytes\": {},", s.total_shrink_bytes);
+    let _ = writeln!(
+        out,
+        "    \"total_aligned_read_bytes\": {},",
+        s.total_aligned_read_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_aligned_write_bytes\": {},",
+        s.total_aligned_write_bytes
+    );
+    let _ = writeln!(out, "    \"total_read_blocks\": {},", s.total_read_blocks);
+    let _ = writeln!(out, "    \"total_write_blocks\": {},", s.total_write_blocks);
+    let _ = writeln!(
+        out,
+        "    \"total_cast_in_bytes\": {},",
+        s.total_cast_in_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_cast_out_bytes\": {},",
+        s.total_cast_out_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_cross_shard_bytes\": {},",
+        s.total_cross_shard_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"total_reclaimed_bytes\": {},",
+        s.total_reclaimed_bytes
+    );
+    let _ = writeln!(
+        out,
+        "    \"estimated_cost_units\": {}",
+        s.estimated_cost_units
+    );
+    out.push_str("  },\n");
+
+    out.push_str("  \"shards\": [\n");
+    for (si, sh) in diff.shards.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str("      \"shard_id\": ");
+        push_escaped_str(&mut out, &sh.shard_id);
+        out.push_str(",\n");
+        out.push_str("      \"status\": ");
+        push_escaped_str(&mut out, sh.status.as_str());
+        out.push_str(",\n");
+        let _ = writeln!(
+            out,
+            "      \"reusable\": {},",
+            if sh.reusable { "true" } else { "false" }
+        );
+        let _ = writeln!(out, "      \"old_total_bytes\": {},", sh.old_total_bytes);
+        let _ = writeln!(out, "      \"new_total_bytes\": {},", sh.new_total_bytes);
+        let _ = writeln!(out, "      \"growth_bytes\": {},", sh.growth_bytes);
+        let _ = writeln!(out, "      \"shrink_bytes\": {},", sh.shrink_bytes);
+        let _ = writeln!(out, "      \"old_tensor_count\": {},", sh.old_tensor_count);
+        let _ = writeln!(out, "      \"new_tensor_count\": {}", sh.new_tensor_count);
+        if si + 1 < diff.shards.len() {
+            out.push_str("    },\n");
+        } else {
+            out.push_str("    }\n");
+        }
+    }
+    out.push_str("  ],\n");
+
+    out.push_str("  \"tensors\": [\n");
+    for (ti, t) in diff.tensors.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str("      \"name\": ");
+        push_escaped_str(&mut out, &t.name);
+        out.push_str(",\n");
+        out.push_str("      \"kind\": ");
+        push_escaped_str(&mut out, t.kind.as_str());
+        out.push_str(",\n");
+        out.push_str("      \"old_shard\": ");
+        push_opt_str(&mut out, t.old_shard.as_deref());
+        out.push_str(",\n");
+        out.push_str("      \"new_shard\": ");
+        push_opt_str(&mut out, t.new_shard.as_deref());
+        out.push_str(",\n");
+        out.push_str("      \"old_dtype\": ");
+        push_opt_str(&mut out, t.old_dtype.map(|d| d.as_str()));
+        out.push_str(",\n");
+        out.push_str("      \"new_dtype\": ");
+        push_opt_str(&mut out, t.new_dtype.map(|d| d.as_str()));
+        out.push_str(",\n");
+        let _ = writeln!(out, "      \"old_dst_bytes\": {},", t.old_dst_bytes);
+        let _ = writeln!(out, "      \"new_dst_bytes\": {},", t.new_dst_bytes);
+        let _ = writeln!(
+            out,
+            "      \"aligned_read_bytes\": {},",
+            t.aligned_read_bytes
+        );
+        let _ = writeln!(
+            out,
+            "      \"aligned_write_bytes\": {},",
+            t.aligned_write_bytes
+        );
+        let _ = writeln!(out, "      \"read_blocks\": {},", t.read_blocks);
+        let _ = writeln!(out, "      \"write_blocks\": {},", t.write_blocks);
+        let _ = writeln!(out, "      \"cast_in_bytes\": {},", t.cast_in_bytes);
+        let _ = writeln!(out, "      \"cast_out_bytes\": {},", t.cast_out_bytes);
+        let _ = writeln!(out, "      \"cross_shard_bytes\": {},", t.cross_shard_bytes);
+        let _ = writeln!(out, "      \"reclaimed_bytes\": {},", t.reclaimed_bytes);
+        let _ = writeln!(
+            out,
+            "      \"shard_rewritten\": {},",
+            if t.shard_rewritten { "true" } else { "false" }
+        );
+        let _ = writeln!(
+            out,
+            "      \"estimated_cost_units\": {}",
+            t.estimated_cost_units
+        );
+        if ti + 1 < diff.tensors.len() {
+            out.push_str("    },\n");
+        } else {
+            out.push_str("    }\n");
+        }
+    }
+    out.push_str("  ]\n");
+    out.push_str("}\n");
+    out
+}
+
+/// Renders a `PlanDiff` after enforcing the pre-allocation `MAX_COMPILED_BYTES` output cap.
+pub fn render_plan_diff_json_checked(diff: &PlanDiff) -> Result<String, CompileError> {
+    let cap = check_json_bytes_cap(plan_diff_json_bytes(diff))?;
+    Ok(render_plan_diff_json_with_cap(diff, cap))
+}
+
+/// Renders a `PlanDiff` in byte-canonical, 2-space-indented JSON with fixed key order and trailing LF.
+pub fn render_plan_diff_json(diff: &PlanDiff) -> String {
+    let cap = plan_diff_json_bytes(diff).unwrap_or(512);
+    render_plan_diff_json_with_cap(diff, cap)
+}
+
 /// Renders a canonical error JSON document (`schema_version = 1`, closed `code`/`stage`/`context` schema).
 pub fn render_error_json(err: &CompileError) -> String {
     let mut out = String::with_capacity(256);
@@ -1534,5 +2064,25 @@ bind exact:w2 from=n_f32 to=n_q8a shard=s0
         let actual_nodes =
             crate::parse_json::count_compiled_json_nodes(rendered.as_bytes()).unwrap();
         assert_eq!(actual_nodes, pred_nodes);
+    }
+
+    #[test]
+    fn plan_diff_size_predictor_matches_exact_bytes() {
+        let p1 = "version 1\nshard s0 budget=65536\nassign exact:a shard=s0\n";
+        let i1 = "name\tdtype\tshape\na\tf32\t4\n";
+        let p2 = "version 1\nshard s0 budget=65536\nshard s1 budget=65536\nassign exact:a shard=s1 cast=bf16\nassign exact:b shard=s0\n";
+        let i2 = "name\tdtype\tshape\na\tf32\t4\nb\tu8\t8\n";
+        let c1 = compile_plan(p1, i1, InventoryFormat::Tsv).unwrap();
+        let c2 = compile_plan(p2, i2, InventoryFormat::Tsv).unwrap();
+        let diff = crate::diff_compiled_plans(
+            &c1,
+            &c2,
+            &crate::model::MigrationCostParams::default(),
+            false,
+        )
+        .unwrap();
+        let pred = plan_diff_json_bytes(&diff).unwrap();
+        let rendered = render_plan_diff_json_checked(&diff).unwrap();
+        assert_eq!(rendered.len(), pred);
     }
 }

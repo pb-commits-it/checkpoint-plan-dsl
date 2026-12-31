@@ -10,12 +10,14 @@ use checkpoint_plan_dsl::limits::{
     read_bounded, BoundedReadError, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES,
 };
 use checkpoint_plan_dsl::{
-    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes,
-    render_cast_graph_plan_json_checked, render_cast_graph_verify_receipt_json, render_error_json,
+    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes, diff_compiled_plans,
+    parse_compiled_plan_for_diff, render_cast_graph_plan_json_checked,
+    render_cast_graph_verify_receipt_json, render_error_json, render_plan_diff_json_checked,
     render_plan_json, render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
     render_verify_receipt_json, truncate_error_echo, verify_compiled_cast_graph_bytes,
     verify_compiled_plan_bytes, verify_compiled_reshard_bytes, CliUsageReason, CompileError,
     ContextValue, ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
+    MigrationCostParams,
 };
 
 enum CommandMode {
@@ -54,6 +56,13 @@ enum CommandMode {
         inventory: OsString,
         compiled: OsString,
         inventory_format: InventoryFormat,
+    },
+    Diff {
+        old: OsString,
+        new: OsString,
+        require_same_tensors: bool,
+        cost_params: MigrationCostParams,
+        output: Option<OsString>,
     },
 }
 
@@ -111,6 +120,37 @@ enum Subcommand {
     VerifyReshard,
     CastGraph,
     VerifyCastGraph,
+    Diff,
+}
+
+fn parse_cli_strict_u64(raw: &OsStr, flag: &str) -> Result<u64, CompileError> {
+    let s = raw.to_str().ok_or_else(|| {
+        cli_err(
+            CliUsageReason::InvalidIntegerFlag,
+            Some(flag),
+            format!("non-UTF-8 integer value for '{flag}'"),
+        )
+    })?;
+    let bytes = s.as_bytes();
+    if bytes.is_empty()
+        || !bytes.iter().all(u8::is_ascii_digit)
+        || (bytes.len() > 1 && bytes[0] == b'0')
+    {
+        let shown = truncate_error_echo(s);
+        return Err(cli_err(
+            CliUsageReason::InvalidIntegerFlag,
+            Some(flag),
+            format!("invalid unsigned integer '{shown}' for '{flag}'"),
+        ));
+    }
+    s.parse::<u64>().map_err(|_| {
+        let shown = truncate_error_echo(s);
+        cli_err(
+            CliUsageReason::InvalidIntegerFlag,
+            Some(flag),
+            format!("integer '{shown}' out of u64 range for '{flag}'"),
+        )
+    })
 }
 
 fn resolve_inventory_format(
@@ -180,6 +220,7 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         "verify-reshard" => Subcommand::VerifyReshard,
         "cast-graph" => Subcommand::CastGraph,
         "verify-cast-graph" => Subcommand::VerifyCastGraph,
+        "diff" => Subcommand::Diff,
         other => {
             let shown = truncate_error_echo(other);
             return Err(cli_err(
@@ -197,6 +238,14 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
     let mut compiled: Option<OsString> = None;
     let mut inv_format_raw: Option<OsString> = None;
     let mut output: Option<OsString> = None;
+    let mut diff_old: Option<OsString> = None;
+    let mut diff_new: Option<OsString> = None;
+    let mut require_same_tensors = false;
+    let mut block_size_raw: Option<OsString> = None;
+    let mut read_cost_raw: Option<OsString> = None;
+    let mut write_cost_raw: Option<OsString> = None;
+    let mut cast_cost_raw: Option<OsString> = None;
+    let mut cross_shard_cost_raw: Option<OsString> = None;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -227,19 +276,59 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             ));
         }
 
+        if subcmd == Subcommand::Diff && flag_str == "--require-same-tensors" {
+            if require_same_tensors {
+                return Err(cli_err(
+                    CliUsageReason::DuplicateFlag,
+                    Some(flag_str),
+                    "duplicate flag '--require-same-tensors'",
+                ));
+            }
+            require_same_tensors = true;
+            i += 1;
+            continue;
+        }
+
         let target: &mut Option<OsString> = match (subcmd, flag_str) {
             (Subcommand::Compile | Subcommand::Verify, "--plan") => &mut plan,
             (Subcommand::Reshard | Subcommand::VerifyReshard, "--spec") => &mut spec,
             (Subcommand::CastGraph | Subcommand::VerifyCastGraph, "--graph") => &mut graph,
-            (_, "--inventory") => &mut inventory,
-            (_, "--inventory-format") => &mut inv_format_raw,
-            (Subcommand::Compile | Subcommand::Reshard | Subcommand::CastGraph, "-o") => {
-                &mut output
-            }
+            (
+                Subcommand::Compile
+                | Subcommand::Verify
+                | Subcommand::Reshard
+                | Subcommand::VerifyReshard
+                | Subcommand::CastGraph
+                | Subcommand::VerifyCastGraph,
+                "--inventory",
+            ) => &mut inventory,
+            (
+                Subcommand::Compile
+                | Subcommand::Verify
+                | Subcommand::Reshard
+                | Subcommand::VerifyReshard
+                | Subcommand::CastGraph
+                | Subcommand::VerifyCastGraph,
+                "--inventory-format",
+            ) => &mut inv_format_raw,
+            (
+                Subcommand::Compile
+                | Subcommand::Reshard
+                | Subcommand::CastGraph
+                | Subcommand::Diff,
+                "-o",
+            ) => &mut output,
             (
                 Subcommand::Verify | Subcommand::VerifyReshard | Subcommand::VerifyCastGraph,
                 "--compiled",
             ) => &mut compiled,
+            (Subcommand::Diff, "--old") => &mut diff_old,
+            (Subcommand::Diff, "--new") => &mut diff_new,
+            (Subcommand::Diff, "--block-size") => &mut block_size_raw,
+            (Subcommand::Diff, "--read-cost-per-kib") => &mut read_cost_raw,
+            (Subcommand::Diff, "--write-cost-per-kib") => &mut write_cost_raw,
+            (Subcommand::Diff, "--cast-cost-per-kib") => &mut cast_cost_raw,
+            (Subcommand::Diff, "--cross-shard-cost-per-kib") => &mut cross_shard_cost_raw,
             _ => {
                 let shown = truncate_error_echo(flag_str);
                 return Err(cli_err(
@@ -445,6 +534,47 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
                 inventory,
                 compiled,
                 inventory_format,
+            })
+        }
+        Subcommand::Diff => {
+            let old = diff_old.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--old"),
+                    "missing required flag '--old'",
+                )
+            })?;
+            let new = diff_new.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--new"),
+                    "missing required flag '--new'",
+                )
+            })?;
+            check_single_stdin(&[old.as_os_str(), new.as_os_str()])?;
+            let mut cost_params = MigrationCostParams::default();
+            if let Some(ref raw) = block_size_raw {
+                cost_params.block_size = parse_cli_strict_u64(raw, "--block-size")?;
+            }
+            if let Some(ref raw) = read_cost_raw {
+                cost_params.read_cost_per_kib = parse_cli_strict_u64(raw, "--read-cost-per-kib")?;
+            }
+            if let Some(ref raw) = write_cost_raw {
+                cost_params.write_cost_per_kib = parse_cli_strict_u64(raw, "--write-cost-per-kib")?;
+            }
+            if let Some(ref raw) = cast_cost_raw {
+                cost_params.cast_cost_per_kib = parse_cli_strict_u64(raw, "--cast-cost-per-kib")?;
+            }
+            if let Some(ref raw) = cross_shard_cost_raw {
+                cost_params.cross_shard_cost_per_kib =
+                    parse_cli_strict_u64(raw, "--cross-shard-cost-per-kib")?;
+            }
+            Ok(CommandMode::Diff {
+                old,
+                new,
+                require_same_tensors,
+                cost_params,
+                output,
             })
         }
     }
@@ -883,6 +1013,40 @@ fn run() -> Result<(), CompileError> {
             )?;
             let rendered = render_cast_graph_verify_receipt_json(&receipt);
             write_stdout_explicit(rendered.as_bytes())?;
+            Ok(())
+        }
+        CommandMode::Diff {
+            old,
+            new,
+            require_same_tensors,
+            cost_params,
+            output,
+        } => {
+            // Sequential read-decode-drop keeps peak memory bounded well below 256 MiB.
+            let old_plan = {
+                let old_bytes =
+                    read_input_bounded(&old, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+                parse_compiled_plan_for_diff(&old_bytes)?
+            };
+            let new_plan = {
+                let new_bytes =
+                    read_input_bounded(&new, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+                parse_compiled_plan_for_diff(&new_bytes)?
+            };
+            let diff =
+                diff_compiled_plans(&old_plan, &new_plan, &cost_params, require_same_tensors)?;
+            drop(old_plan);
+            drop(new_plan);
+            let rendered = render_plan_diff_json_checked(&diff)?;
+            if let Some(out_arg) = output {
+                write_output_atomic(
+                    &out_arg,
+                    &[old.as_os_str(), new.as_os_str()],
+                    rendered.as_bytes(),
+                )?;
+            } else {
+                write_stdout_explicit(rendered.as_bytes())?;
+            }
             Ok(())
         }
     }
