@@ -3201,3 +3201,60 @@ pub(crate) fn verify_compiled_cast_graph(
         total_plan_bytes: compiled.summary.total_plan_bytes,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defensive_cap_bounded_cast_graph_overflow_helpers_fail_closed() {
+        // Cover the 4 cap-bounded defensive cast-graph overflow operations directly without loosening caps.
+        assert_eq!(compute_aux_bytes_checked(u64::MAX, 2), None);
+        let e_aux = cast_graph_overflow(ErrorStage::CastGraph, "cast_aux_bytes");
+        assert_eq!(e_aux.code, ErrorCode::IntOverflow);
+        assert_eq!(e_aux.stage, ErrorStage::CastGraph);
+        assert_eq!(
+            e_aux.context,
+            vec![("operation", ContextValue::Str("cast_aux_bytes".to_string()))]
+        );
+
+        assert_eq!(compute_pad_upper_bound_checked(&[u64::MAX, 2], 4096), None);
+        let e_pad = cast_graph_overflow(ErrorStage::CastGraph, "cast_pad_upper_bound");
+        assert_eq!(
+            e_pad.context,
+            vec![(
+                "operation",
+                ContextValue::Str("cast_pad_upper_bound".to_string())
+            )]
+        );
+
+        // Both u128 multiply overflow and u64::try_from narrowing overflow return None
+        assert_eq!(compute_effective_millibits_checked(u128::MAX, 1), None);
+        assert_eq!(
+            compute_effective_millibits_checked(u128::from(u64::MAX), 1),
+            None
+        );
+        let e_mb = cast_graph_overflow(ErrorStage::CastGraph, "cast_effective_millibits");
+        assert_eq!(
+            e_mb.context,
+            vec![(
+                "operation",
+                ContextValue::Str("cast_effective_millibits".to_string())
+            )]
+        );
+
+        assert_eq!(compute_compression_bps_checked(u128::MAX, 1), None);
+        assert_eq!(
+            compute_compression_bps_checked(u128::from(u64::MAX), 1),
+            None
+        );
+        let e_bps = cast_graph_overflow(ErrorStage::CastGraph, "cast_compression_bps");
+        assert_eq!(
+            e_bps.context,
+            vec![(
+                "operation",
+                ContextValue::Str("cast_compression_bps".to_string())
+            )]
+        );
+    }
+}

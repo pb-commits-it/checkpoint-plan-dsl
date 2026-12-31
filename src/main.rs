@@ -11,15 +11,16 @@ use checkpoint_plan_dsl::limits::{
     MAX_PLAN_BYTES,
 };
 use checkpoint_plan_dsl::{
-    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes, convert_artifact_bytes,
-    diff_compiled_plans, encode_plan_binary, inspect_artifact_bytes,
-    parse_compiled_plan_artifact_for_diff, parse_sha256_hex, render_cast_graph_plan_json_checked,
-    render_cast_graph_verify_receipt_json, render_error_json, render_inspect_report_json,
-    render_plan_diff_json_checked, render_plan_json, render_reshard_plan_json_checked,
-    render_reshard_verify_receipt_json, render_verify_receipt_json, truncate_error_echo,
-    verify_compiled_cast_graph_bytes, verify_compiled_plan_artifact_bytes,
-    verify_compiled_reshard_bytes, ArtifactFormat, CliUsageReason, CompileError, ContextValue,
-    ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource, MigrationCostParams,
+    audit_compiled_plan_bytes, compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes,
+    convert_artifact_bytes, diff_compiled_plans, encode_plan_binary, inspect_artifact_bytes,
+    parse_compiled_plan_artifact_for_diff, parse_sha256_hex, render_audit_receipt_json,
+    render_cast_graph_plan_json_checked, render_cast_graph_verify_receipt_json, render_error_json,
+    render_inspect_report_json, render_plan_diff_json_checked, render_plan_json,
+    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_verify_receipt_json, truncate_error_echo, verify_compiled_cast_graph_bytes,
+    verify_compiled_plan_artifact_bytes, verify_compiled_reshard_bytes, ArtifactFormat,
+    CliUsageReason, CompileError, ContextValue, ErrorCode, ErrorStage, InventoryFormat,
+    IoErrorReason, LimitResource, MigrationCostParams,
 };
 
 enum CommandMode {
@@ -83,6 +84,11 @@ enum CommandMode {
         format: Option<ArtifactFormat>,
         expect_sha256: Option<[u8; 32]>,
     },
+    Audit {
+        compiled: OsString,
+        compiled_format: Option<ArtifactFormat>,
+        expect_sha256: Option<[u8; 32]>,
+    },
 }
 
 fn cli_err(reason: CliUsageReason, flag: Option<&str>, msg: impl Into<String>) -> CompileError {
@@ -142,6 +148,7 @@ enum Subcommand {
     Diff,
     Convert,
     Inspect,
+    Audit,
 }
 
 fn parse_artifact_format_flag(raw: &OsStr, flag: &str) -> Result<ArtifactFormat, CompileError> {
@@ -290,6 +297,7 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         "diff" => Subcommand::Diff,
         "convert" => Subcommand::Convert,
         "inspect" => Subcommand::Inspect,
+        "audit" => Subcommand::Audit,
         other => {
             let shown = truncate_error_echo(other);
             return Err(cli_err(
@@ -397,14 +405,20 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
                 "-o",
             ) => &mut output,
             (
-                Subcommand::Verify | Subcommand::VerifyReshard | Subcommand::VerifyCastGraph,
+                Subcommand::Verify
+                | Subcommand::VerifyReshard
+                | Subcommand::VerifyCastGraph
+                | Subcommand::Audit,
                 "--compiled",
             ) => &mut compiled,
             (Subcommand::Compile | Subcommand::Inspect, "--format") => &mut format_raw,
-            (Subcommand::Verify, "--compiled-format") => &mut compiled_format_raw,
-            (Subcommand::Verify | Subcommand::Convert | Subcommand::Inspect, "--expect-sha256") => {
-                &mut expect_sha256_raw
+            (Subcommand::Verify | Subcommand::Audit, "--compiled-format") => {
+                &mut compiled_format_raw
             }
+            (
+                Subcommand::Verify | Subcommand::Convert | Subcommand::Inspect | Subcommand::Audit,
+                "--expect-sha256",
+            ) => &mut expect_sha256_raw,
             (Subcommand::Convert | Subcommand::Inspect, "--input") => &mut input_arg,
             (Subcommand::Convert, "--from") => &mut from_format_raw,
             (Subcommand::Convert, "--to") => &mut to_format_raw,
@@ -741,6 +755,28 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             Ok(CommandMode::Inspect {
                 input,
                 format,
+                expect_sha256,
+            })
+        }
+        Subcommand::Audit => {
+            let compiled = compiled.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--compiled"),
+                    "missing required flag '--compiled'",
+                )
+            })?;
+            let compiled_format = match compiled_format_raw {
+                Some(ref raw) => Some(parse_artifact_format_flag(raw, "--compiled-format")?),
+                None => None,
+            };
+            let expect_sha256 = match expect_sha256_raw {
+                Some(ref raw) => Some(parse_expect_sha256_flag(raw)?),
+                None => None,
+            };
+            Ok(CommandMode::Audit {
+                compiled,
+                compiled_format,
                 expect_sha256,
             })
         }
@@ -1326,6 +1362,25 @@ fn run() -> Result<(), CompileError> {
             let in_bytes = read_input_bounded(&input, cap, res)?;
             let report = inspect_artifact_bytes(&in_bytes, format, expect_sha256.as_ref())?;
             let rendered = render_inspect_report_json(&report);
+            write_stdout_explicit(rendered.as_bytes())?;
+            Ok(())
+        }
+        CommandMode::Audit {
+            compiled,
+            compiled_format,
+            expect_sha256,
+        } => {
+            let (cap, res) = match compiled_format {
+                Some(ArtifactFormat::Binary) => (MAX_BINARY_BYTES, LimitResource::BinaryBytes),
+                _ => (MAX_COMPILED_BYTES, LimitResource::CompiledBytes),
+            };
+            let compiled_bytes = read_input_bounded(&compiled, cap, res)?;
+            let receipt = audit_compiled_plan_bytes(
+                &compiled_bytes,
+                compiled_format,
+                expect_sha256.as_ref(),
+            )?;
+            let rendered = render_audit_receipt_json(&receipt);
             write_stdout_explicit(rendered.as_bytes())?;
             Ok(())
         }

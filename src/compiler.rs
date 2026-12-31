@@ -446,6 +446,40 @@ fn summary_overflow(operation: &'static str) -> CompileError {
     )
 }
 
+fn sum_u64_field_checked(
+    values: impl IntoIterator<Item = u64>,
+    op: &'static str,
+    wrap: bool,
+) -> Result<u64, CompileError> {
+    let mut acc = 0u64;
+    for v in values {
+        if wrap {
+            acc = acc.wrapping_add(v);
+        } else {
+            acc = acc.checked_add(v).ok_or_else(|| summary_overflow(op))?;
+        }
+    }
+    Ok(acc)
+}
+
+fn add_pad_checked(
+    acc: u64,
+    inc: u64,
+    sid: &str,
+    tensor: Option<&str>,
+    op: &'static str,
+    wrap: bool,
+) -> Result<u64, CompileError> {
+    if wrap {
+        Ok(acc.wrapping_add(inc))
+    } else {
+        acc.checked_add(inc).ok_or_else(|| match tensor {
+            Some(name) => layout_tensor_overflow(sid, name, op),
+            None => layout_shard_overflow(sid, op),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchState {
     None,
@@ -827,12 +861,24 @@ pub(crate) fn compile_validated(defs: &ValidatedDefs) -> Result<CompiledPlan, Co
                 .ok_or_else(|| layout_tensor_overflow(sid, &t.name, "align_offset"))?;
             let end_bytes = checked_or_wrap_add(offset_bytes, item.dst_bytes)
                 .ok_or_else(|| layout_tensor_overflow(sid, &t.name, "end_bytes"))?;
-            pad_sum = checked_or_wrap_add(pad_sum, pad_before_bytes)
-                .ok_or_else(|| layout_tensor_overflow(sid, &t.name, "pad_sum"))?;
+            pad_sum = add_pad_checked(
+                pad_sum,
+                pad_before_bytes,
+                sid,
+                Some(&t.name),
+                "pad_sum",
+                mutant_d07,
+            )?;
             src_sum = checked_or_wrap_add(src_sum, t.src_bytes)
                 .ok_or_else(|| layout_tensor_overflow(sid, &t.name, "src_sum"))?;
-            payload_sum = checked_or_wrap_add(payload_sum, item.dst_bytes)
-                .ok_or_else(|| layout_tensor_overflow(sid, &t.name, "payload_sum"))?;
+            payload_sum = add_pad_checked(
+                payload_sum,
+                item.dst_bytes,
+                sid,
+                Some(&t.name),
+                "payload_sum",
+                mutant_d07,
+            )?;
             byte_pos = end_bytes;
 
             placements.push(TensorPlacement {
@@ -854,8 +900,14 @@ pub(crate) fn compile_validated(defs: &ValidatedDefs) -> Result<CompiledPlan, Co
 
         let (total_bytes, tail_pad_bytes) = do_align(byte_pos, cfg.end_align_bytes)
             .ok_or_else(|| layout_shard_overflow(sid, "tail_align"))?;
-        let total_pad_bytes = checked_or_wrap_add(pad_sum, tail_pad_bytes)
-            .ok_or_else(|| layout_shard_overflow(sid, "total_pad_bytes"))?;
+        let total_pad_bytes = add_pad_checked(
+            pad_sum,
+            tail_pad_bytes,
+            sid,
+            None,
+            "total_pad_bytes",
+            mutant_d07,
+        )?;
 
         let budget_exceeded = if mutant_d02 {
             cfg.header_bytes.saturating_add(payload_sum) > cfg.budget_bytes
@@ -916,16 +968,7 @@ pub(crate) fn compile_validated(defs: &ValidatedDefs) -> Result<CompiledPlan, Co
     // 5. summary_total_plan_bytes
     let sum_field =
         |op: &'static str, extract: fn(&ShardLayout) -> u64| -> Result<u64, CompileError> {
-            let mut acc = 0u64;
-            for s in &shard_layouts {
-                let v = extract(s);
-                if mutant_d07 {
-                    acc = acc.wrapping_add(v);
-                } else {
-                    acc = acc.checked_add(v).ok_or_else(|| summary_overflow(op))?;
-                }
-            }
-            Ok(acc)
+            sum_u64_field_checked(shard_layouts.iter().map(extract), op, mutant_d07)
         };
 
     let tensor_count: u64 = shard_layouts.iter().map(|s| s.tensor_count).sum();
@@ -1054,6 +1097,79 @@ assign glob:z? shard=s0
                 ("tensor", ContextValue::Str("z0".to_string())),
                 ("rule_indices", ContextValue::U64List(vec![2, 3, 4])),
             ]
+        );
+    }
+
+    #[test]
+    fn defensive_cap_bounded_layout_overflow_helpers_fail_closed() {
+        // These 4 checked arithmetic guards cannot overflow via public inputs due to MAX_TENSORS,
+        // MAX_ALIGN_BYTES, MAX_SHARDS, and MAX_HEADER_BYTES caps; test the exact checked helpers directly.
+        let err_pad =
+            super::add_pad_checked(u64::MAX, 1, "s0", Some("t0"), "pad_sum", false).unwrap_err();
+        assert_eq!(err_pad.code, ErrorCode::IntOverflow);
+        assert_eq!(err_pad.stage, ErrorStage::Layout);
+        assert_eq!(
+            err_pad.context,
+            vec![
+                ("shard_id", ContextValue::Str("s0".to_string())),
+                ("tensor", ContextValue::Str("t0".to_string())),
+                ("operation", ContextValue::Str("pad_sum".to_string())),
+            ]
+        );
+
+        let err_payload =
+            super::add_pad_checked(u64::MAX, 1, "s0", Some("t0"), "payload_sum", false)
+                .unwrap_err();
+        assert_eq!(err_payload.code, ErrorCode::IntOverflow);
+        assert_eq!(err_payload.stage, ErrorStage::Layout);
+        assert_eq!(
+            err_payload.context,
+            vec![
+                ("shard_id", ContextValue::Str("s0".to_string())),
+                ("tensor", ContextValue::Str("t0".to_string())),
+                ("operation", ContextValue::Str("payload_sum".to_string())),
+            ]
+        );
+
+        let err_total_pad =
+            super::add_pad_checked(u64::MAX, 1, "s0", None, "total_pad_bytes", false).unwrap_err();
+        assert_eq!(err_total_pad.code, ErrorCode::IntOverflow);
+        assert_eq!(err_total_pad.stage, ErrorStage::Layout);
+        assert_eq!(
+            err_total_pad.context,
+            vec![
+                ("shard_id", ContextValue::Str("s0".to_string())),
+                (
+                    "operation",
+                    ContextValue::Str("total_pad_bytes".to_string())
+                ),
+            ]
+        );
+
+        let err_sum_pad =
+            super::sum_u64_field_checked([u64::MAX, 1], "summary_total_pad_bytes", false)
+                .unwrap_err();
+        assert_eq!(err_sum_pad.code, ErrorCode::IntOverflow);
+        assert_eq!(err_sum_pad.stage, ErrorStage::Layout);
+        assert_eq!(
+            err_sum_pad.context,
+            vec![(
+                "operation",
+                ContextValue::Str("summary_total_pad_bytes".to_string())
+            )]
+        );
+
+        let err_sum_hdr =
+            super::sum_u64_field_checked([u64::MAX, 1], "summary_total_header_bytes", false)
+                .unwrap_err();
+        assert_eq!(err_sum_hdr.code, ErrorCode::IntOverflow);
+        assert_eq!(err_sum_hdr.stage, ErrorStage::Layout);
+        assert_eq!(
+            err_sum_hdr.context,
+            vec![(
+                "operation",
+                ContextValue::Str("summary_total_header_bytes".to_string())
+            )]
         );
     }
 }

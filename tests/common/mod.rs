@@ -895,7 +895,10 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
             }
         }
         "E_VERIFY_MISMATCH" => {
-            assert_eq!(stage, "verify");
+            assert!(
+                stage == "verify" || stage == "audit",
+                "unexpected E_VERIFY_MISMATCH stage: {stage}"
+            );
             let check = ctx.get("check").and_then(TestJson::as_str).unwrap();
             match check {
                 "schema_shard_set" => {
@@ -998,6 +1001,9 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                 }
                 "cast_graph_overhead_proof" => {
                     assert!(keys == vec!["check", "shard_id"] || keys == vec!["check", "field"]);
+                }
+                "audit_config" => {
+                    assert!(keys == vec!["check"] || keys == vec!["check", "shard_id"]);
                 }
                 other => panic!("unclosed E_VERIFY_MISMATCH check: {other}"),
             }

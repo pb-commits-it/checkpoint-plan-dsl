@@ -3,9 +3,9 @@ use std::fmt::Write as _;
 
 use crate::limits::{MAX_COMPILED_BYTES, MAX_JSON_NODES, MAX_RETAINED_SHAPE_DIMS};
 use crate::model::{
-    ArtifactInspectReport, CastGraphVerifyReceipt, CompileError, CompiledCastGraphPlan,
-    CompiledPlan, CompiledReshardPlan, ContextValue, ErrorCode, ErrorStage, LimitResource,
-    PlanDiff, ReshardVerifyReceipt, VerifyReceipt,
+    ArtifactInspectReport, AuditReceipt, CastGraphVerifyReceipt, CompileError,
+    CompiledCastGraphPlan, CompiledPlan, CompiledReshardPlan, ContextValue, ErrorCode, ErrorStage,
+    LimitResource, PlanDiff, ReshardVerifyReceipt, VerifyReceipt,
 };
 
 /// Maximum UTF-8 byte length of any untrusted key, name, or token echoed into an error diagnostic.
@@ -2063,6 +2063,27 @@ pub fn render_inspect_report_json(report: &ArtifactInspectReport) -> String {
     );
     let _ = writeln!(out, "  \"total_pad_bytes\": {},", report.total_pad_bytes);
     let _ = writeln!(out, "  \"total_plan_bytes\": {}", report.total_plan_bytes);
+    out.push_str("}\n");
+    out
+}
+
+/// Renders a canonical standalone audit receipt JSON (`audit` exit `0`).
+pub fn render_audit_receipt_json(receipt: &AuditReceipt) -> String {
+    let mut out = String::with_capacity(320);
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"schema_version\": {},", receipt.schema_version);
+    out.push_str("  \"status\": ");
+    push_escaped_str(&mut out, &receipt.status);
+    out.push_str(",\n");
+    out.push_str("  \"format\": ");
+    push_escaped_str(&mut out, receipt.format.as_str());
+    out.push_str(",\n");
+    out.push_str("  \"sha256\": ");
+    push_escaped_str(&mut out, &receipt.sha256);
+    out.push_str(",\n");
+    let _ = writeln!(out, "  \"audited_shards\": {},", receipt.audited_shards);
+    let _ = writeln!(out, "  \"audited_tensors\": {},", receipt.audited_tensors);
+    let _ = writeln!(out, "  \"total_plan_bytes\": {}", receipt.total_plan_bytes);
     out.push_str("}\n");
     out
 }

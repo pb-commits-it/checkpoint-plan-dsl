@@ -883,6 +883,17 @@ pub struct ArtifactInspectReport {
     pub total_plan_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditReceipt {
+    pub schema_version: u32,
+    pub status: String,
+    pub format: ArtifactFormat,
+    pub sha256: String,
+    pub audited_shards: u64,
+    pub audited_tensors: u64,
+    pub total_plan_bytes: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     CliUsage,
@@ -1054,6 +1065,7 @@ pub enum ErrorStage {
     Diff,
     ParseBinary,
     Digest,
+    Audit,
 }
 
 impl ErrorStage {
@@ -1077,6 +1089,7 @@ impl ErrorStage {
             ErrorStage::Diff => "diff",
             ErrorStage::ParseBinary => "parse_binary",
             ErrorStage::Digest => "digest",
+            ErrorStage::Audit => "audit",
         }
     }
 }
@@ -1310,6 +1323,7 @@ pub enum VerifyCheck {
     CastGraphDag,
     CastGraphSynthesis,
     CastGraphOverheadProof,
+    AuditConfig,
 }
 
 impl VerifyCheck {
@@ -1333,6 +1347,7 @@ impl VerifyCheck {
             VerifyCheck::CastGraphDag => "cast_graph_dag",
             VerifyCheck::CastGraphSynthesis => "cast_graph_synthesis",
             VerifyCheck::CastGraphOverheadProof => "cast_graph_overhead_proof",
+            VerifyCheck::AuditConfig => "audit_config",
         }
     }
 }

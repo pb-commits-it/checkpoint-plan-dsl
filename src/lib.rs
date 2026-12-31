@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod audit;
 mod binary;
 mod cast_graph;
 mod compiler;
@@ -14,6 +15,7 @@ mod parse_plan;
 mod reshard;
 mod verifier;
 
+pub use audit::audit_compiled_plan;
 pub use binary::{decode_plan_binary, detect_artifact_format, encode_plan_binary};
 pub use compiler::align_up_checked;
 pub use diff::{aligned_extent_bytes_checked, diff_compiled_plans};
@@ -21,7 +23,7 @@ pub use digest::{
     format_sha256_hex, parse_sha256_hex, sha256_bytes, sha256_hex, verify_expected_sha256,
 };
 pub use emit::{
-    render_cast_graph_plan_json, render_cast_graph_plan_json_checked,
+    render_audit_receipt_json, render_cast_graph_plan_json, render_cast_graph_plan_json_checked,
     render_cast_graph_verify_receipt_json, render_error_json, render_inspect_report_json,
     render_plan_diff_json, render_plan_diff_json_checked, render_plan_json,
     render_plan_json_checked, render_reshard_plan_json, render_reshard_plan_json_checked,
@@ -422,4 +424,16 @@ pub fn convert_artifact_bytes(
         ArtifactFormat::Json => render_plan_json_checked(&plan).map(String::into_bytes),
         ArtifactFormat::Binary => binary::encode_plan_binary(&plan),
     }
+}
+
+/// Decodes and runs standalone intrinsic structural self-audit (`A1..A8`) on JSON or `.cpd` bytes.
+pub fn audit_compiled_plan_bytes(
+    bytes: &[u8],
+    format: Option<ArtifactFormat>,
+    expected_sha256: Option<&[u8; 32]>,
+) -> Result<AuditReceipt, CompileError> {
+    let fmt = format.unwrap_or_else(|| binary::detect_artifact_format(bytes));
+    let plan = decode_compiled_plan_artifact(bytes, fmt, expected_sha256)?;
+    let digest = sha256_hex(bytes);
+    audit::audit_compiled_plan(&plan, fmt, digest)
 }
