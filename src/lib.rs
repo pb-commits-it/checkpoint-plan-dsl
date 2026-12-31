@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod cast_graph;
 mod compiler;
 mod emit;
 pub mod limits;
@@ -12,8 +13,9 @@ mod verifier;
 
 pub use compiler::align_up_checked;
 pub use emit::{
-    render_error_json, render_plan_json, render_reshard_plan_json,
-    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_cast_graph_plan_json, render_cast_graph_plan_json_checked,
+    render_cast_graph_verify_receipt_json, render_error_json, render_plan_json,
+    render_reshard_plan_json, render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
     render_verify_receipt_json, truncate_error_echo, MAX_ERROR_ECHO_BYTES,
 };
 pub use model::*;
@@ -179,6 +181,79 @@ pub fn verify_compiled_reshard_json(
 ) -> Result<ReshardVerifyReceipt, CompileError> {
     verify_compiled_reshard_bytes(
         spec_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+        compiled_json.as_bytes(),
+    )
+}
+
+/// Compiles raw `.castgraph` and inventory bytes into a deterministic `CompiledCastGraphPlan`.
+pub fn compile_cast_graph_bytes(
+    graph_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+) -> Result<CompiledCastGraphPlan, CompileError> {
+    check_byte_cap(graph_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+
+    let parsed = cast_graph::parse_cast_graph_bytes(graph_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let defs = cast_graph::validate_cast_graph_defs(&parsed, &raw_tensors)?;
+    cast_graph::compile_cast_graph_validated(&defs)
+}
+
+/// Compiles `.castgraph` and inventory `&str` inputs into a deterministic `CompiledCastGraphPlan`.
+pub fn compile_cast_graph(
+    graph_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+) -> Result<CompiledCastGraphPlan, CompileError> {
+    compile_cast_graph_bytes(
+        graph_src.as_bytes(),
+        inventory_src.as_bytes(),
+        inventory_format,
+    )
+}
+
+/// Independently verifies raw compiled cast-graph JSON bytes against `.castgraph` and inventory bytes.
+pub fn verify_compiled_cast_graph_bytes(
+    graph_bytes: &[u8],
+    inventory_bytes: &[u8],
+    inventory_format: InventoryFormat,
+    compiled_bytes: &[u8],
+) -> Result<CastGraphVerifyReceipt, CompileError> {
+    check_byte_cap(graph_bytes, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+    check_byte_cap(
+        inventory_bytes,
+        MAX_INVENTORY_BYTES,
+        LimitResource::InventoryBytes,
+    )?;
+    check_byte_cap(
+        compiled_bytes,
+        MAX_COMPILED_BYTES,
+        LimitResource::CompiledBytes,
+    )?;
+
+    let parsed = cast_graph::parse_cast_graph_bytes(graph_bytes)?;
+    let raw_tensors = parse_inventory::parse_inventory_bytes(inventory_bytes, inventory_format)?;
+    let compiled = parse_json::parse_compiled_cast_graph_json(compiled_bytes)?;
+    let defs = cast_graph::validate_cast_graph_defs(&parsed, &raw_tensors)?;
+    cast_graph::verify_compiled_cast_graph(&defs, &compiled)
+}
+
+/// Independently verifies a compiled cast-graph JSON string against `.castgraph` and inventory `&str` inputs.
+pub fn verify_compiled_cast_graph_json(
+    graph_src: &str,
+    inventory_src: &str,
+    inventory_format: InventoryFormat,
+    compiled_json: &str,
+) -> Result<CastGraphVerifyReceipt, CompileError> {
+    verify_compiled_cast_graph_bytes(
+        graph_src.as_bytes(),
         inventory_src.as_bytes(),
         inventory_format,
         compiled_json.as_bytes(),

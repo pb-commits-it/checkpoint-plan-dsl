@@ -3,14 +3,16 @@ use std::collections::BTreeSet;
 
 use crate::emit::truncate_error_echo;
 use crate::limits::{
-    MAX_JSON_DEPTH, MAX_JSON_NODES, MAX_JSON_OBJECT_KEYS, MAX_RESHARD_SLICES,
-    MAX_RETAINED_SHAPE_DIMS, MAX_SLICE_NAME_LEN, MAX_TENSORS,
+    MAX_CAST_PATHS, MAX_CAST_PATH_LEN, MAX_CAST_PLACEMENTS, MAX_JSON_DEPTH, MAX_JSON_NODES,
+    MAX_JSON_OBJECT_KEYS, MAX_RESHARD_SLICES, MAX_RETAINED_SHAPE_DIMS, MAX_SLICE_NAME_LEN,
+    MAX_SYNTH_TENSOR_NAME_LEN, MAX_TENSORS,
 };
 use crate::model::{
-    CompileError, CompiledJsonSyntaxReason, CompiledPlan, CompiledReshardPlan, ContextValue, DType,
-    ErrorCode, ErrorStage, InventorySyntaxReason, LimitResource, OrderMode, PlanSummary,
-    RawTensorInput, ReshardShardLayout, ReshardStrategy, ReshardSummary, ReshardedTensorPlacement,
-    ShardLayout, TensorPlacement, TopologySpec,
+    CastGraphPlacement, CastGraphShardLayout, CastGraphSummary, CastPathEntry, CastRepr,
+    CastTensorRole, CompileError, CompiledCastGraphPlan, CompiledJsonSyntaxReason, CompiledPlan,
+    CompiledReshardPlan, ContextValue, DType, ErrorCode, ErrorStage, InventorySyntaxReason,
+    LimitResource, OrderMode, PlanSummary, RawTensorInput, ReshardShardLayout, ReshardStrategy,
+    ReshardSummary, ReshardedTensorPlacement, ShardLayout, TensorPlacement, TopologySpec,
 };
 use crate::parse_plan::{is_valid_ident, is_valid_shard_id, is_valid_tensor_name};
 
@@ -20,6 +22,13 @@ use crate::model::is_mutant;
 pub(crate) fn is_valid_slice_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_SLICE_NAME_LEN
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn is_valid_synth_tensor_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_SYNTH_TENSOR_NAME_LEN
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
@@ -2183,6 +2192,775 @@ impl<'a> JsonCursor<'a> {
             end_bytes: req_u64(end_bytes, "end_bytes")?,
         })
     }
+    fn decode_cast_graph_pass2(&mut self) -> Result<CompiledCastGraphPlan, CompileError> {
+        self.check_root_schema_version_first()?;
+        self.reset_for_pass2();
+        self.skip_ws();
+        self.pos += 1; // '{'
+        self.skip_ws();
+
+        let mut summary: Option<CastGraphSummary> = None;
+        let mut cast_paths: Option<Vec<CastPathEntry>> = None;
+        let mut shards: Option<Vec<CastGraphShardLayout>> = None;
+
+        if self.peek() != Some(b'}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string_cow()?;
+                self.skip_ws();
+                self.pos += 1; // ':'
+                match key.as_ref() {
+                    "schema_version" => {
+                        let _ = self.decode_u64()?;
+                    }
+                    "summary" => summary = Some(self.decode_cast_graph_summary_obj()?),
+                    "cast_paths" => cast_paths = Some(self.decode_cast_paths_array()?),
+                    "shards" => shards = Some(self.decode_cast_graph_shards_array()?),
+                    other => {
+                        let shown = truncate_error_echo(other);
+                        return Err(self.kind.key_err(
+                            JsonReason::UnknownKey,
+                            &shown,
+                            format!("unknown compiled cast-graph root key '{shown}'"),
+                        ));
+                    }
+                }
+                self.skip_ws();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                } else {
+                    self.pos += 1; // '}'
+                    break;
+                }
+            }
+        }
+
+        let summary = summary.ok_or_else(|| {
+            self.kind.key_err(
+                JsonReason::MissingKey,
+                "summary",
+                "missing required key 'summary'",
+            )
+        })?;
+        let cast_paths = cast_paths.ok_or_else(|| {
+            self.kind.key_err(
+                JsonReason::MissingKey,
+                "cast_paths",
+                "missing required key 'cast_paths'",
+            )
+        })?;
+        let shards = shards.ok_or_else(|| {
+            self.kind.key_err(
+                JsonReason::MissingKey,
+                "shards",
+                "missing required key 'shards'",
+            )
+        })?;
+
+        Ok(CompiledCastGraphPlan {
+            schema_version: 1,
+            summary,
+            cast_paths,
+            shards,
+        })
+    }
+
+    fn decode_cast_graph_summary_obj(&mut self) -> Result<CastGraphSummary, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return Err(self
+                .kind
+                .syntax_err(JsonReason::InvalidType, "'summary' must be an object"));
+        }
+        self.pos += 1;
+        self.skip_ws();
+
+        let mut shard_count = None;
+        let mut source_tensor_count = None;
+        let mut placement_count = None;
+        let mut aux_tensor_count = None;
+        let mut logical_src_bytes = None;
+        let mut primary_dst_bytes = None;
+        let mut aux_dst_bytes = None;
+        let mut total_dst_bytes = None;
+        let mut total_header_bytes = None;
+        let mut total_pad_bytes = None;
+        let mut total_plan_bytes = None;
+        let mut effective_millibits_per_elem = None;
+        let mut compression_bps = None;
+
+        if self.peek() != Some(b'}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string_cow()?;
+                self.skip_ws();
+                self.pos += 1; // ':'
+                match key.as_ref() {
+                    "shard_count" => shard_count = Some(self.decode_u64()?),
+                    "source_tensor_count" => source_tensor_count = Some(self.decode_u64()?),
+                    "placement_count" => placement_count = Some(self.decode_u64()?),
+                    "aux_tensor_count" => aux_tensor_count = Some(self.decode_u64()?),
+                    "logical_src_bytes" => logical_src_bytes = Some(self.decode_u64()?),
+                    "primary_dst_bytes" => primary_dst_bytes = Some(self.decode_u64()?),
+                    "aux_dst_bytes" => aux_dst_bytes = Some(self.decode_u64()?),
+                    "total_dst_bytes" => total_dst_bytes = Some(self.decode_u64()?),
+                    "total_header_bytes" => total_header_bytes = Some(self.decode_u64()?),
+                    "total_pad_bytes" => total_pad_bytes = Some(self.decode_u64()?),
+                    "total_plan_bytes" => total_plan_bytes = Some(self.decode_u64()?),
+                    "effective_millibits_per_elem" => {
+                        effective_millibits_per_elem = Some(self.decode_u64()?)
+                    }
+                    "compression_bps" => compression_bps = Some(self.decode_u64()?),
+                    other => {
+                        let shown = truncate_error_echo(other);
+                        return Err(self.kind.key_err(
+                            JsonReason::UnknownKey,
+                            &shown,
+                            format!("unknown cast-graph summary key '{shown}'"),
+                        ));
+                    }
+                }
+                self.skip_ws();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                } else {
+                    self.pos += 1; // '}'
+                    break;
+                }
+            }
+        }
+
+        let req = |opt: Option<u64>, k: &str| -> Result<u64, CompileError> {
+            opt.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    k,
+                    format!("missing cast-graph summary key '{k}'"),
+                )
+            })
+        };
+
+        Ok(CastGraphSummary {
+            shard_count: req(shard_count, "shard_count")?,
+            source_tensor_count: req(source_tensor_count, "source_tensor_count")?,
+            placement_count: req(placement_count, "placement_count")?,
+            aux_tensor_count: req(aux_tensor_count, "aux_tensor_count")?,
+            logical_src_bytes: req(logical_src_bytes, "logical_src_bytes")?,
+            primary_dst_bytes: req(primary_dst_bytes, "primary_dst_bytes")?,
+            aux_dst_bytes: req(aux_dst_bytes, "aux_dst_bytes")?,
+            total_dst_bytes: req(total_dst_bytes, "total_dst_bytes")?,
+            total_header_bytes: req(total_header_bytes, "total_header_bytes")?,
+            total_pad_bytes: req(total_pad_bytes, "total_pad_bytes")?,
+            total_plan_bytes: req(total_plan_bytes, "total_plan_bytes")?,
+            effective_millibits_per_elem: req(
+                effective_millibits_per_elem,
+                "effective_millibits_per_elem",
+            )?,
+            compression_bps: req(compression_bps, "compression_bps")?,
+        })
+    }
+
+    fn decode_cast_paths_array(&mut self) -> Result<Vec<CastPathEntry>, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'[') {
+            return Err(self
+                .kind
+                .syntax_err(JsonReason::InvalidType, "'cast_paths' must be an array"));
+        }
+        self.pos += 1;
+        self.skip_ws();
+        let mut out = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(out);
+        }
+        loop {
+            let item = self.decode_cast_path_obj()?;
+            if out.len() >= MAX_CAST_PATHS {
+                return Err(self
+                    .kind
+                    .limit_err(LimitResource::CastPaths, MAX_CAST_PATHS as u64));
+            }
+            out.push(item);
+            self.skip_ws();
+            if self.peek() == Some(b',') {
+                self.pos += 1;
+            } else {
+                self.pos += 1; // ']'
+                return Ok(out);
+            }
+        }
+    }
+
+    fn decode_cast_path_obj(&mut self) -> Result<CastPathEntry, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return Err(self.kind.syntax_err(
+                JsonReason::InvalidType,
+                "cast_paths entry must be an object",
+            ));
+        }
+        self.pos += 1;
+        self.skip_ws();
+
+        let mut path_index = None;
+        let mut from_node = None;
+        let mut to_node = None;
+        let mut nodes = None;
+
+        if self.peek() != Some(b'}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string_cow()?;
+                self.skip_ws();
+                self.pos += 1; // ':'
+                match key.as_ref() {
+                    "path_index" => path_index = Some(self.decode_usize()?),
+                    "from_node" => {
+                        let s = self.decode_string_cow()?;
+                        if !is_valid_ident(&s) {
+                            let shown = truncate_error_echo(&s);
+                            return Err(self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid from_node '{shown}'"),
+                            ));
+                        }
+                        from_node = Some(s.into_owned());
+                    }
+                    "to_node" => {
+                        let s = self.decode_string_cow()?;
+                        if !is_valid_ident(&s) {
+                            let shown = truncate_error_echo(&s);
+                            return Err(self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid to_node '{shown}'"),
+                            ));
+                        }
+                        to_node = Some(s.into_owned());
+                    }
+                    "nodes" => {
+                        self.skip_ws();
+                        if self.peek() != Some(b'[') {
+                            return Err(self
+                                .kind
+                                .syntax_err(JsonReason::InvalidType, "'nodes' must be an array"));
+                        }
+                        self.pos += 1;
+                        self.skip_ws();
+                        let mut list = Vec::new();
+                        if self.peek() == Some(b']') {
+                            self.pos += 1;
+                        } else {
+                            loop {
+                                let s = self.decode_string_cow()?;
+                                if !is_valid_ident(&s) {
+                                    let shown = truncate_error_echo(&s);
+                                    return Err(self.kind.syntax_err(
+                                        JsonReason::InvalidIdentifier,
+                                        format!("invalid cast path node '{shown}'"),
+                                    ));
+                                }
+                                if list.len() >= MAX_CAST_PATH_LEN {
+                                    return Err(self.kind.limit_err(
+                                        LimitResource::CastPathLen,
+                                        MAX_CAST_PATH_LEN as u64,
+                                    ));
+                                }
+                                list.push(s.into_owned());
+                                self.skip_ws();
+                                if self.peek() == Some(b',') {
+                                    self.pos += 1;
+                                } else {
+                                    self.pos += 1; // ']'
+                                    break;
+                                }
+                            }
+                        }
+                        nodes = Some(list);
+                    }
+                    other => {
+                        let shown = truncate_error_echo(other);
+                        return Err(self.kind.key_err(
+                            JsonReason::UnknownKey,
+                            &shown,
+                            format!("unknown cast_path key '{shown}'"),
+                        ));
+                    }
+                }
+                self.skip_ws();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                } else {
+                    self.pos += 1; // '}'
+                    break;
+                }
+            }
+        }
+
+        Ok(CastPathEntry {
+            path_index: path_index.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "path_index",
+                    "missing cast_path key 'path_index'",
+                )
+            })?,
+            from_node: from_node.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "from_node",
+                    "missing cast_path key 'from_node'",
+                )
+            })?,
+            to_node: to_node.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "to_node",
+                    "missing cast_path key 'to_node'",
+                )
+            })?,
+            nodes: nodes.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "nodes",
+                    "missing cast_path key 'nodes'",
+                )
+            })?,
+        })
+    }
+
+    fn decode_cast_graph_shards_array(
+        &mut self,
+    ) -> Result<Vec<CastGraphShardLayout>, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'[') {
+            return Err(self
+                .kind
+                .syntax_err(JsonReason::InvalidType, "'shards' must be an array"));
+        }
+        self.pos += 1;
+        self.skip_ws();
+        let mut out = Vec::new();
+        let mut total_placements: usize = 0;
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(out);
+        }
+        loop {
+            let shard = self.decode_cast_graph_shard_obj(&mut total_placements)?;
+            out.push(shard);
+            self.skip_ws();
+            if self.peek() == Some(b',') {
+                self.pos += 1;
+            } else {
+                self.pos += 1; // ']'
+                return Ok(out);
+            }
+        }
+    }
+
+    fn decode_cast_graph_shard_obj(
+        &mut self,
+        total_placements: &mut usize,
+    ) -> Result<CastGraphShardLayout, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return Err(self.kind.syntax_err(
+                JsonReason::InvalidType,
+                "cast-graph shard entry must be an object",
+            ));
+        }
+        self.pos += 1;
+        self.skip_ws();
+
+        let mut shard_index = None;
+        let mut shard_id = None;
+        let mut order = None;
+        let mut align_bytes = None;
+        let mut end_align_bytes = None;
+        let mut header_bytes = None;
+        let mut budget_bytes = None;
+        let mut placement_count = None;
+        let mut primary_count = None;
+        let mut aux_count = None;
+        let mut src_bytes = None;
+        let mut primary_payload_bytes = None;
+        let mut aux_payload_bytes = None;
+        let mut payload_bytes = None;
+        let mut tail_pad_bytes = None;
+        let mut total_pad_bytes = None;
+        let mut pad_upper_bound_bytes = None;
+        let mut total_bytes = None;
+        let mut budget_headroom_bytes = None;
+        let mut placements = None;
+
+        if self.peek() != Some(b'}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string_cow()?;
+                self.skip_ws();
+                self.pos += 1; // ':'
+                match key.as_ref() {
+                    "shard_index" => shard_index = Some(self.decode_usize()?),
+                    "shard_id" => {
+                        let s = self.decode_string_cow()?;
+                        if !is_valid_shard_id(&s) {
+                            let shown = truncate_error_echo(&s);
+                            return Err(self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid shard_id '{shown}'"),
+                            ));
+                        }
+                        shard_id = Some(s.into_owned());
+                    }
+                    "order" => {
+                        let s = self.decode_string_cow()?;
+                        let parsed = OrderMode::parse_str(&s).ok_or_else(|| {
+                            let shown = truncate_error_echo(&s);
+                            self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid order '{shown}'"),
+                            )
+                        })?;
+                        order = Some(parsed);
+                    }
+                    "align_bytes" => align_bytes = Some(self.decode_u64()?),
+                    "end_align_bytes" => end_align_bytes = Some(self.decode_u64()?),
+                    "header_bytes" => header_bytes = Some(self.decode_u64()?),
+                    "budget_bytes" => budget_bytes = Some(self.decode_u64()?),
+                    "placement_count" => placement_count = Some(self.decode_u64()?),
+                    "primary_count" => primary_count = Some(self.decode_u64()?),
+                    "aux_count" => aux_count = Some(self.decode_u64()?),
+                    "src_bytes" => src_bytes = Some(self.decode_u64()?),
+                    "primary_payload_bytes" => primary_payload_bytes = Some(self.decode_u64()?),
+                    "aux_payload_bytes" => aux_payload_bytes = Some(self.decode_u64()?),
+                    "payload_bytes" => payload_bytes = Some(self.decode_u64()?),
+                    "tail_pad_bytes" => tail_pad_bytes = Some(self.decode_u64()?),
+                    "total_pad_bytes" => total_pad_bytes = Some(self.decode_u64()?),
+                    "pad_upper_bound_bytes" => pad_upper_bound_bytes = Some(self.decode_u64()?),
+                    "total_bytes" => total_bytes = Some(self.decode_u64()?),
+                    "budget_headroom_bytes" => budget_headroom_bytes = Some(self.decode_u64()?),
+                    "placements" => {
+                        placements =
+                            Some(self.decode_cast_graph_placements_array(total_placements)?)
+                    }
+                    other => {
+                        let shown = truncate_error_echo(other);
+                        return Err(self.kind.key_err(
+                            JsonReason::UnknownKey,
+                            &shown,
+                            format!("unknown cast-graph shard key '{shown}'"),
+                        ));
+                    }
+                }
+                self.skip_ws();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                } else {
+                    self.pos += 1; // '}'
+                    break;
+                }
+            }
+        }
+
+        let req_u64 = |opt: Option<u64>, k: &str| -> Result<u64, CompileError> {
+            opt.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    k,
+                    format!("missing cast-graph shard key '{k}'"),
+                )
+            })
+        };
+
+        Ok(CastGraphShardLayout {
+            shard_index: shard_index.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "shard_index",
+                    "missing cast-graph shard key 'shard_index'",
+                )
+            })?,
+            shard_id: shard_id.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "shard_id",
+                    "missing cast-graph shard key 'shard_id'",
+                )
+            })?,
+            order: order.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "order",
+                    "missing cast-graph shard key 'order'",
+                )
+            })?,
+            align_bytes: req_u64(align_bytes, "align_bytes")?,
+            end_align_bytes: req_u64(end_align_bytes, "end_align_bytes")?,
+            header_bytes: req_u64(header_bytes, "header_bytes")?,
+            budget_bytes: req_u64(budget_bytes, "budget_bytes")?,
+            placement_count: req_u64(placement_count, "placement_count")?,
+            primary_count: req_u64(primary_count, "primary_count")?,
+            aux_count: req_u64(aux_count, "aux_count")?,
+            src_bytes: req_u64(src_bytes, "src_bytes")?,
+            primary_payload_bytes: req_u64(primary_payload_bytes, "primary_payload_bytes")?,
+            aux_payload_bytes: req_u64(aux_payload_bytes, "aux_payload_bytes")?,
+            payload_bytes: req_u64(payload_bytes, "payload_bytes")?,
+            tail_pad_bytes: req_u64(tail_pad_bytes, "tail_pad_bytes")?,
+            total_pad_bytes: req_u64(total_pad_bytes, "total_pad_bytes")?,
+            pad_upper_bound_bytes: req_u64(pad_upper_bound_bytes, "pad_upper_bound_bytes")?,
+            total_bytes: req_u64(total_bytes, "total_bytes")?,
+            budget_headroom_bytes: req_u64(budget_headroom_bytes, "budget_headroom_bytes")?,
+            placements: placements.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "placements",
+                    "missing cast-graph shard key 'placements'",
+                )
+            })?,
+        })
+    }
+
+    fn decode_cast_graph_placements_array(
+        &mut self,
+        total_placements: &mut usize,
+    ) -> Result<Vec<CastGraphPlacement>, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'[') {
+            return Err(self.kind.syntax_err(
+                JsonReason::InvalidType,
+                "shard 'placements' must be an array",
+            ));
+        }
+        self.pos += 1;
+        self.skip_ws();
+        let mut out = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(out);
+        }
+        loop {
+            let item = self.decode_cast_graph_placement_obj()?;
+            if *total_placements >= MAX_CAST_PLACEMENTS {
+                return Err(self
+                    .kind
+                    .limit_err(LimitResource::CastPlacements, MAX_CAST_PLACEMENTS as u64));
+            }
+            *total_placements += 1;
+            out.push(item);
+            self.skip_ws();
+            if self.peek() == Some(b',') {
+                self.pos += 1;
+            } else {
+                self.pos += 1; // ']'
+                return Ok(out);
+            }
+        }
+    }
+
+    fn decode_cast_graph_placement_obj(&mut self) -> Result<CastGraphPlacement, CompileError> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return Err(self.kind.syntax_err(
+                JsonReason::InvalidType,
+                "cast-graph placement must be an object",
+            ));
+        }
+        self.pos += 1;
+        self.skip_ws();
+
+        let mut name = None;
+        let mut parent_tensor = None;
+        let mut role = None;
+        let mut rule_index = None;
+        let mut path_index = None;
+        let mut src_dtype = None;
+        let mut dst_repr = None;
+        let mut cast_applied = None;
+        let mut block_size: Option<Option<u64>> = None;
+        let mut shape = None;
+        let mut elem_count = None;
+        let mut src_bytes = None;
+        let mut dst_bytes = None;
+        let mut align_bytes = None;
+        let mut pad_before_bytes = None;
+        let mut offset_bytes = None;
+        let mut end_bytes = None;
+
+        if self.peek() != Some(b'}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string_cow()?;
+                self.skip_ws();
+                self.pos += 1; // ':'
+                match key.as_ref() {
+                    "name" => {
+                        let s = self.decode_string_cow()?;
+                        if !is_valid_synth_tensor_name(&s) {
+                            let shown = truncate_error_echo(&s);
+                            return Err(self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid placement name '{shown}'"),
+                            ));
+                        }
+                        name = Some(s.into_owned());
+                    }
+                    "parent_tensor" => {
+                        let s = self.decode_string_cow()?;
+                        if !is_valid_tensor_name(&s) {
+                            let shown = truncate_error_echo(&s);
+                            return Err(self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid parent_tensor '{shown}'"),
+                            ));
+                        }
+                        parent_tensor = Some(s.into_owned());
+                    }
+                    "role" => {
+                        let s = self.decode_string_cow()?;
+                        let parsed = CastTensorRole::parse_str(&s).ok_or_else(|| {
+                            let shown = truncate_error_echo(&s);
+                            self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid role '{shown}'"),
+                            )
+                        })?;
+                        role = Some(parsed);
+                    }
+                    "rule_index" => rule_index = Some(self.decode_usize()?),
+                    "path_index" => path_index = Some(self.decode_usize()?),
+                    "src_dtype" => {
+                        let s = self.decode_string_cow()?;
+                        let dt = DType::parse_str(&s).ok_or_else(|| {
+                            let shown = truncate_error_echo(&s);
+                            self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid src_dtype '{shown}'"),
+                            )
+                        })?;
+                        src_dtype = Some(dt);
+                    }
+                    "dst_repr" => {
+                        let s = self.decode_string_cow()?;
+                        let repr = CastRepr::parse_str(&s).ok_or_else(|| {
+                            let shown = truncate_error_echo(&s);
+                            self.kind.syntax_err(
+                                JsonReason::InvalidIdentifier,
+                                format!("invalid dst_repr '{shown}'"),
+                            )
+                        })?;
+                        dst_repr = Some(repr);
+                    }
+                    "cast_applied" => cast_applied = Some(self.decode_bool()?),
+                    "block_size" => block_size = Some(self.decode_opt_u64()?),
+                    "shape" => shape = Some(self.decode_shape_array()?),
+                    "elem_count" => elem_count = Some(self.decode_u64()?),
+                    "src_bytes" => src_bytes = Some(self.decode_u64()?),
+                    "dst_bytes" => dst_bytes = Some(self.decode_u64()?),
+                    "align_bytes" => align_bytes = Some(self.decode_u64()?),
+                    "pad_before_bytes" => pad_before_bytes = Some(self.decode_u64()?),
+                    "offset_bytes" => offset_bytes = Some(self.decode_u64()?),
+                    "end_bytes" => end_bytes = Some(self.decode_u64()?),
+                    other => {
+                        let shown = truncate_error_echo(other);
+                        return Err(self.kind.key_err(
+                            JsonReason::UnknownKey,
+                            &shown,
+                            format!("unknown cast-graph placement key '{shown}'"),
+                        ));
+                    }
+                }
+                self.skip_ws();
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                } else {
+                    self.pos += 1; // '}'
+                    break;
+                }
+            }
+        }
+
+        let req_u64 = |opt: Option<u64>, k: &str| -> Result<u64, CompileError> {
+            opt.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    k,
+                    format!("missing cast-graph placement key '{k}'"),
+                )
+            })
+        };
+
+        Ok(CastGraphPlacement {
+            name: name.ok_or_else(|| {
+                self.kind
+                    .key_err(JsonReason::MissingKey, "name", "missing placement 'name'")
+            })?,
+            parent_tensor: parent_tensor.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "parent_tensor",
+                    "missing placement 'parent_tensor'",
+                )
+            })?,
+            role: role.ok_or_else(|| {
+                self.kind
+                    .key_err(JsonReason::MissingKey, "role", "missing placement 'role'")
+            })?,
+            rule_index: rule_index.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "rule_index",
+                    "missing placement 'rule_index'",
+                )
+            })?,
+            path_index: path_index.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "path_index",
+                    "missing placement 'path_index'",
+                )
+            })?,
+            src_dtype: src_dtype.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "src_dtype",
+                    "missing placement 'src_dtype'",
+                )
+            })?,
+            dst_repr: dst_repr.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "dst_repr",
+                    "missing placement 'dst_repr'",
+                )
+            })?,
+            cast_applied: cast_applied.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "cast_applied",
+                    "missing placement 'cast_applied'",
+                )
+            })?,
+            block_size: block_size.ok_or_else(|| {
+                self.kind.key_err(
+                    JsonReason::MissingKey,
+                    "block_size",
+                    "missing placement 'block_size'",
+                )
+            })?,
+            shape: shape.ok_or_else(|| {
+                self.kind
+                    .key_err(JsonReason::MissingKey, "shape", "missing placement 'shape'")
+            })?,
+            elem_count: req_u64(elem_count, "elem_count")?,
+            src_bytes: req_u64(src_bytes, "src_bytes")?,
+            dst_bytes: req_u64(dst_bytes, "dst_bytes")?,
+            align_bytes: req_u64(align_bytes, "align_bytes")?,
+            pad_before_bytes: req_u64(pad_before_bytes, "pad_before_bytes")?,
+            offset_bytes: req_u64(offset_bytes, "offset_bytes")?,
+            end_bytes: req_u64(end_bytes, "end_bytes")?,
+        })
+    }
 }
 
 pub(crate) fn parse_inventory_json(bytes: &[u8]) -> Result<Vec<RawTensorInput>, CompileError> {
@@ -2220,6 +2998,20 @@ pub(crate) fn parse_compiled_reshard_json(
     let mut cursor = JsonCursor::new(src, DocKind::Compiled, false, true);
     cursor.run_pass1()?;
     cursor.decode_reshard_pass2()
+}
+
+pub(crate) fn parse_compiled_cast_graph_json(
+    bytes: &[u8],
+) -> Result<CompiledCastGraphPlan, CompileError> {
+    let src = std::str::from_utf8(bytes).map_err(|_| {
+        DocKind::Compiled.syntax_err(
+            JsonReason::InvalidUtf8,
+            "compiled cast-graph JSON is not valid UTF-8",
+        )
+    })?;
+    let mut cursor = JsonCursor::new(src, DocKind::Compiled, false, true);
+    cursor.run_pass1()?;
+    cursor.decode_cast_graph_pass2()
 }
 
 #[cfg(test)]

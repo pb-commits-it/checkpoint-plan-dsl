@@ -10,11 +10,12 @@ use checkpoint_plan_dsl::limits::{
     read_bounded, BoundedReadError, MAX_COMPILED_BYTES, MAX_INVENTORY_BYTES, MAX_PLAN_BYTES,
 };
 use checkpoint_plan_dsl::{
-    compile_plan_bytes, compile_reshard_bytes, render_error_json, render_plan_json,
-    render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
-    render_verify_receipt_json, truncate_error_echo, verify_compiled_plan_bytes,
-    verify_compiled_reshard_bytes, CliUsageReason, CompileError, ContextValue, ErrorCode,
-    ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
+    compile_cast_graph_bytes, compile_plan_bytes, compile_reshard_bytes,
+    render_cast_graph_plan_json_checked, render_cast_graph_verify_receipt_json, render_error_json,
+    render_plan_json, render_reshard_plan_json_checked, render_reshard_verify_receipt_json,
+    render_verify_receipt_json, truncate_error_echo, verify_compiled_cast_graph_bytes,
+    verify_compiled_plan_bytes, verify_compiled_reshard_bytes, CliUsageReason, CompileError,
+    ContextValue, ErrorCode, ErrorStage, InventoryFormat, IoErrorReason, LimitResource,
 };
 
 enum CommandMode {
@@ -38,6 +39,18 @@ enum CommandMode {
     },
     VerifyReshard {
         spec: OsString,
+        inventory: OsString,
+        compiled: OsString,
+        inventory_format: InventoryFormat,
+    },
+    CastGraph {
+        graph: OsString,
+        inventory: OsString,
+        inventory_format: InventoryFormat,
+        output: Option<OsString>,
+    },
+    VerifyCastGraph {
+        graph: OsString,
         inventory: OsString,
         compiled: OsString,
         inventory_format: InventoryFormat,
@@ -96,6 +109,8 @@ enum Subcommand {
     Verify,
     Reshard,
     VerifyReshard,
+    CastGraph,
+    VerifyCastGraph,
 }
 
 fn resolve_inventory_format(
@@ -163,20 +178,21 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         "verify" => Subcommand::Verify,
         "reshard" => Subcommand::Reshard,
         "verify-reshard" => Subcommand::VerifyReshard,
+        "cast-graph" => Subcommand::CastGraph,
+        "verify-cast-graph" => Subcommand::VerifyCastGraph,
         other => {
             let shown = truncate_error_echo(other);
             return Err(cli_err(
                 CliUsageReason::UnknownSubcommand,
                 None,
-                format!(
-                    "unknown subcommand '{shown}'; expected 'compile', 'verify', 'reshard', or 'verify-reshard'"
-                ),
+                format!("unknown subcommand '{shown}'"),
             ));
         }
     };
 
     let mut plan: Option<OsString> = None;
     let mut spec: Option<OsString> = None;
+    let mut graph: Option<OsString> = None;
     let mut inventory: Option<OsString> = None;
     let mut compiled: Option<OsString> = None;
     let mut inv_format_raw: Option<OsString> = None;
@@ -214,10 +230,16 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
         let target: &mut Option<OsString> = match (subcmd, flag_str) {
             (Subcommand::Compile | Subcommand::Verify, "--plan") => &mut plan,
             (Subcommand::Reshard | Subcommand::VerifyReshard, "--spec") => &mut spec,
+            (Subcommand::CastGraph | Subcommand::VerifyCastGraph, "--graph") => &mut graph,
             (_, "--inventory") => &mut inventory,
             (_, "--inventory-format") => &mut inv_format_raw,
-            (Subcommand::Compile | Subcommand::Reshard, "-o") => &mut output,
-            (Subcommand::Verify | Subcommand::VerifyReshard, "--compiled") => &mut compiled,
+            (Subcommand::Compile | Subcommand::Reshard | Subcommand::CastGraph, "-o") => {
+                &mut output
+            }
+            (
+                Subcommand::Verify | Subcommand::VerifyReshard | Subcommand::VerifyCastGraph,
+                "--compiled",
+            ) => &mut compiled,
             _ => {
                 let shown = truncate_error_echo(flag_str);
                 return Err(cli_err(
@@ -361,6 +383,65 @@ fn parse_cli(args: &[OsString]) -> Result<CommandMode, CompileError> {
             let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
             Ok(CommandMode::VerifyReshard {
                 spec,
+                inventory,
+                compiled,
+                inventory_format,
+            })
+        }
+        Subcommand::CastGraph => {
+            let graph = graph.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--graph"),
+                    "missing required flag '--graph'",
+                )
+            })?;
+            let inventory = inventory.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
+                )
+            })?;
+            check_single_stdin(&[graph.as_os_str(), inventory.as_os_str()])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::CastGraph {
+                graph,
+                inventory,
+                inventory_format,
+                output,
+            })
+        }
+        Subcommand::VerifyCastGraph => {
+            let graph = graph.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--graph"),
+                    "missing required flag '--graph'",
+                )
+            })?;
+            let inventory = inventory.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--inventory"),
+                    "missing required flag '--inventory'",
+                )
+            })?;
+            let compiled = compiled.ok_or_else(|| {
+                cli_err(
+                    CliUsageReason::MissingFlag,
+                    Some("--compiled"),
+                    "missing required flag '--compiled'",
+                )
+            })?;
+            check_single_stdin(&[
+                graph.as_os_str(),
+                inventory.as_os_str(),
+                compiled.as_os_str(),
+            ])?;
+            let inventory_format = resolve_inventory_format(inv_format_raw, inventory.as_os_str())?;
+            Ok(CommandMode::VerifyCastGraph {
+                graph,
                 inventory,
                 compiled,
                 inventory_format,
@@ -752,6 +833,55 @@ fn run() -> Result<(), CompileError> {
                 &compiled_bytes,
             )?;
             let rendered = render_reshard_verify_receipt_json(&receipt);
+            write_stdout_explicit(rendered.as_bytes())?;
+            Ok(())
+        }
+        CommandMode::CastGraph {
+            graph,
+            inventory,
+            inventory_format,
+            output,
+        } => {
+            let graph_bytes = read_input_bounded(&graph, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled = compile_cast_graph_bytes(&graph_bytes, &inv_bytes, inventory_format)?;
+            let rendered = render_cast_graph_plan_json_checked(&compiled)?;
+            if let Some(out_arg) = output {
+                write_output_atomic(
+                    &out_arg,
+                    &[graph.as_os_str(), inventory.as_os_str()],
+                    rendered.as_bytes(),
+                )?;
+            } else {
+                write_stdout_explicit(rendered.as_bytes())?;
+            }
+            Ok(())
+        }
+        CommandMode::VerifyCastGraph {
+            graph,
+            inventory,
+            compiled,
+            inventory_format,
+        } => {
+            let graph_bytes = read_input_bounded(&graph, MAX_PLAN_BYTES, LimitResource::PlanBytes)?;
+            let inv_bytes = read_input_bounded(
+                &inventory,
+                MAX_INVENTORY_BYTES,
+                LimitResource::InventoryBytes,
+            )?;
+            let compiled_bytes =
+                read_input_bounded(&compiled, MAX_COMPILED_BYTES, LimitResource::CompiledBytes)?;
+            let receipt = verify_compiled_cast_graph_bytes(
+                &graph_bytes,
+                &inv_bytes,
+                inventory_format,
+                &compiled_bytes,
+            )?;
+            let rendered = render_cast_graph_verify_receipt_json(&receipt);
             write_stdout_explicit(rendered.as_bytes())?;
             Ok(())
         }

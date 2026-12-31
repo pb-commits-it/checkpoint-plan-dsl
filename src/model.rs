@@ -430,6 +430,231 @@ pub struct ReshardVerifyReceipt {
     pub total_plan_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuantScheme {
+    Fp8E4m3,
+    Fp8E5m2,
+    Int8Sym,
+    Int8Asym,
+    Int4Sym,
+    Int4Asym,
+    Nf4,
+}
+
+impl QuantScheme {
+    pub const ALL: [QuantScheme; 7] = [
+        QuantScheme::Fp8E4m3,
+        QuantScheme::Fp8E5m2,
+        QuantScheme::Int8Sym,
+        QuantScheme::Int8Asym,
+        QuantScheme::Int4Sym,
+        QuantScheme::Int4Asym,
+        QuantScheme::Nf4,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QuantScheme::Fp8E4m3 => "fp8_e4m3",
+            QuantScheme::Fp8E5m2 => "fp8_e5m2",
+            QuantScheme::Int8Sym => "int8_sym",
+            QuantScheme::Int8Asym => "int8_asym",
+            QuantScheme::Int4Sym => "int4_sym",
+            QuantScheme::Int4Asym => "int4_asym",
+            QuantScheme::Nf4 => "nf4",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "fp8_e4m3" => Some(QuantScheme::Fp8E4m3),
+            "fp8_e5m2" => Some(QuantScheme::Fp8E5m2),
+            "int8_sym" => Some(QuantScheme::Int8Sym),
+            "int8_asym" => Some(QuantScheme::Int8Asym),
+            "int4_sym" => Some(QuantScheme::Int4Sym),
+            "int4_asym" => Some(QuantScheme::Int4Asym),
+            "nf4" => Some(QuantScheme::Nf4),
+            _ => None,
+        }
+    }
+
+    pub const fn is_four_bit(self) -> bool {
+        matches!(
+            self,
+            QuantScheme::Int4Sym | QuantScheme::Int4Asym | QuantScheme::Nf4
+        )
+    }
+
+    pub const fn is_asymmetric(self) -> bool {
+        matches!(self, QuantScheme::Int8Asym | QuantScheme::Int4Asym)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CastRepr {
+    Primitive(DType),
+    Quant(QuantScheme),
+}
+
+impl CastRepr {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CastRepr::Primitive(dt) => dt.as_str(),
+            CastRepr::Quant(q) => q.as_str(),
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        if let Some(dt) = DType::parse_str(s) {
+            Some(CastRepr::Primitive(dt))
+        } else {
+            QuantScheme::parse_str(s).map(CastRepr::Quant)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastEdgeKind {
+    Promote,
+    Narrow,
+    Quantize,
+    Dequantize,
+}
+
+impl CastEdgeKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CastEdgeKind::Promote => "promote",
+            CastEdgeKind::Narrow => "narrow",
+            CastEdgeKind::Quantize => "quantize",
+            CastEdgeKind::Dequantize => "dequantize",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "promote" => Some(CastEdgeKind::Promote),
+            "narrow" => Some(CastEdgeKind::Narrow),
+            "quantize" => Some(CastEdgeKind::Quantize),
+            "dequantize" => Some(CastEdgeKind::Dequantize),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastTensorRole {
+    Primary,
+    AuxScale,
+    AuxZeroPoint,
+}
+
+impl CastTensorRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CastTensorRole::Primary => "primary",
+            CastTensorRole::AuxScale => "aux_scale",
+            CastTensorRole::AuxZeroPoint => "aux_zp",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "primary" => Some(CastTensorRole::Primary),
+            "aux_scale" => Some(CastTensorRole::AuxScale),
+            "aux_zp" => Some(CastTensorRole::AuxZeroPoint),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastPathEntry {
+    pub path_index: usize,
+    pub from_node: String,
+    pub to_node: String,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastGraphPlacement {
+    pub name: String,
+    pub parent_tensor: String,
+    pub role: CastTensorRole,
+    pub rule_index: usize,
+    pub path_index: usize,
+    pub src_dtype: DType,
+    pub dst_repr: CastRepr,
+    pub cast_applied: bool,
+    pub block_size: Option<u64>,
+    pub shape: Vec<u64>,
+    pub elem_count: u64,
+    pub src_bytes: u64,
+    pub dst_bytes: u64,
+    pub align_bytes: u64,
+    pub pad_before_bytes: u64,
+    pub offset_bytes: u64,
+    pub end_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastGraphShardLayout {
+    pub shard_index: usize,
+    pub shard_id: String,
+    pub order: OrderMode,
+    pub align_bytes: u64,
+    pub end_align_bytes: u64,
+    pub header_bytes: u64,
+    pub budget_bytes: u64,
+    pub placement_count: u64,
+    pub primary_count: u64,
+    pub aux_count: u64,
+    pub src_bytes: u64,
+    pub primary_payload_bytes: u64,
+    pub aux_payload_bytes: u64,
+    pub payload_bytes: u64,
+    pub tail_pad_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub pad_upper_bound_bytes: u64,
+    pub total_bytes: u64,
+    pub budget_headroom_bytes: u64,
+    pub placements: Vec<CastGraphPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastGraphSummary {
+    pub shard_count: u64,
+    pub source_tensor_count: u64,
+    pub placement_count: u64,
+    pub aux_tensor_count: u64,
+    pub logical_src_bytes: u64,
+    pub primary_dst_bytes: u64,
+    pub aux_dst_bytes: u64,
+    pub total_dst_bytes: u64,
+    pub total_header_bytes: u64,
+    pub total_pad_bytes: u64,
+    pub total_plan_bytes: u64,
+    pub effective_millibits_per_elem: u64,
+    pub compression_bps: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledCastGraphPlan {
+    pub schema_version: u32,
+    pub summary: CastGraphSummary,
+    pub cast_paths: Vec<CastPathEntry>,
+    pub shards: Vec<CastGraphShardLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastGraphVerifyReceipt {
+    pub schema_version: u32,
+    pub status: String,
+    pub verified_shards: u64,
+    pub verified_source_tensors: u64,
+    pub verified_placements: u64,
+    pub total_plan_bytes: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     CliUsage,
@@ -464,6 +689,15 @@ pub enum ErrorCode {
     InvalidSplitAxis,
     ReshardDivisibility,
     InvalidExpertId,
+    CastGraphCycle,
+    IllegalCastEdge,
+    UnreachableCastPath,
+    AmbiguousCastPath,
+    UnknownNode,
+    DuplicateNode,
+    DuplicateEdge,
+    InvalidQuantConfig,
+    SynthNameCollision,
 }
 
 impl ErrorCode {
@@ -501,6 +735,15 @@ impl ErrorCode {
             ErrorCode::InvalidSplitAxis => "E_INVALID_SPLIT_AXIS",
             ErrorCode::ReshardDivisibility => "E_RESHARD_DIVISIBILITY",
             ErrorCode::InvalidExpertId => "E_INVALID_EXPERT_ID",
+            ErrorCode::CastGraphCycle => "E_CAST_GRAPH_CYCLE",
+            ErrorCode::IllegalCastEdge => "E_ILLEGAL_CAST_EDGE",
+            ErrorCode::UnreachableCastPath => "E_UNREACHABLE_CAST_PATH",
+            ErrorCode::AmbiguousCastPath => "E_AMBIGUOUS_CAST_PATH",
+            ErrorCode::UnknownNode => "E_UNKNOWN_NODE",
+            ErrorCode::DuplicateNode => "E_DUPLICATE_NODE",
+            ErrorCode::DuplicateEdge => "E_DUPLICATE_EDGE",
+            ErrorCode::InvalidQuantConfig => "E_INVALID_QUANT_CONFIG",
+            ErrorCode::SynthNameCollision => "E_SYNTH_NAME_COLLISION",
         }
     }
 
@@ -537,7 +780,16 @@ impl ErrorCode {
             | ErrorCode::InvalidTopology
             | ErrorCode::InvalidSplitAxis
             | ErrorCode::ReshardDivisibility
-            | ErrorCode::InvalidExpertId => 1,
+            | ErrorCode::InvalidExpertId
+            | ErrorCode::CastGraphCycle
+            | ErrorCode::IllegalCastEdge
+            | ErrorCode::UnreachableCastPath
+            | ErrorCode::AmbiguousCastPath
+            | ErrorCode::UnknownNode
+            | ErrorCode::DuplicateNode
+            | ErrorCode::DuplicateEdge
+            | ErrorCode::InvalidQuantConfig
+            | ErrorCode::SynthNameCollision => 1,
         }
     }
 }
@@ -557,6 +809,8 @@ pub enum ErrorStage {
     Verify,
     ParseReshard,
     Reshard,
+    ParseCastGraph,
+    CastGraph,
 }
 
 impl ErrorStage {
@@ -575,6 +829,8 @@ impl ErrorStage {
             ErrorStage::Verify => "verify",
             ErrorStage::ParseReshard => "parse_reshard",
             ErrorStage::Reshard => "reshard",
+            ErrorStage::ParseCastGraph => "parse_cast_graph",
+            ErrorStage::CastGraph => "cast_graph",
         }
     }
 }
@@ -652,6 +908,11 @@ pub enum LimitResource {
     ReshardSlices,
     OutputBytes,
     OutputJsonNodes,
+    CastNodes,
+    CastEdges,
+    CastPaths,
+    CastPathLen,
+    CastPlacements,
 }
 
 impl LimitResource {
@@ -671,6 +932,11 @@ impl LimitResource {
             LimitResource::ReshardSlices => "reshard_slices",
             LimitResource::OutputBytes => "output_bytes",
             LimitResource::OutputJsonNodes => "output_json_nodes",
+            LimitResource::CastNodes => "cast_nodes",
+            LimitResource::CastEdges => "cast_edges",
+            LimitResource::CastPaths => "cast_paths",
+            LimitResource::CastPathLen => "cast_path_len",
+            LimitResource::CastPlacements => "cast_placements",
         }
     }
 }
@@ -787,6 +1053,9 @@ pub enum VerifyCheck {
     ReshardTopology,
     ReshardConservation,
     ReshardExpertRouting,
+    CastGraphDag,
+    CastGraphSynthesis,
+    CastGraphOverheadProof,
 }
 
 impl VerifyCheck {
@@ -807,6 +1076,9 @@ impl VerifyCheck {
             VerifyCheck::ReshardTopology => "reshard_topology",
             VerifyCheck::ReshardConservation => "reshard_conservation",
             VerifyCheck::ReshardExpertRouting => "reshard_expert_routing",
+            VerifyCheck::CastGraphDag => "cast_graph_dag",
+            VerifyCheck::CastGraphSynthesis => "cast_graph_synthesis",
+            VerifyCheck::CastGraphOverheadProof => "cast_graph_overhead_proof",
         }
     }
 }

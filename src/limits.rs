@@ -25,6 +25,15 @@ pub const MAX_TENSOR_NAME_LEN: usize = 256;
 pub const MAX_RESHARD_SLICES: usize = 32_768;
 pub const MAX_SLICE_NAME_LEN: usize = 280;
 
+pub const MAX_CAST_NODES: usize = 1_024;
+pub const MAX_CAST_EDGES: usize = 4_096;
+pub const MAX_CAST_PATHS: usize = 1_024;
+pub const MAX_CAST_PATH_LEN: usize = 16;
+pub const MAX_CAST_PLACEMENTS: usize = 49_152;
+pub const MAX_SYNTH_TENSOR_NAME_LEN: usize = 272;
+pub const MIN_QUANT_BLOCK_SIZE: u64 = 16;
+pub const MAX_QUANT_BLOCK_SIZE: u64 = 4_096;
+
 pub const MAX_ALIGN_BYTES: u64 = 16_777_216;
 pub const MAX_HEADER_BYTES: u64 = 67_108_864;
 

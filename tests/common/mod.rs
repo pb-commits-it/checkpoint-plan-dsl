@@ -638,6 +638,8 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "parse_compiled",
                     "parse_reshard",
                     "reshard",
+                    "parse_cast_graph",
+                    "cast_graph",
                     "emit",
                 ]
                 .contains(&stage),
@@ -661,6 +663,11 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "reshard_slices",
                     "output_bytes",
                     "output_json_nodes",
+                    "cast_nodes",
+                    "cast_edges",
+                    "cast_paths",
+                    "cast_path_len",
+                    "cast_placements",
                 ]
                 .contains(&r),
                 "unclosed E_LIMIT_EXCEEDED resource: {r}"
@@ -669,7 +676,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
         }
         "E_PLAN_SYNTAX" => {
             assert!(
-                ["parse_plan", "parse_reshard"].contains(&stage),
+                ["parse_plan", "parse_reshard", "parse_cast_graph"].contains(&stage),
                 "unexpected E_PLAN_SYNTAX stage: {stage}"
             );
             assert_eq!(keys, vec!["line", "reason"]);
@@ -699,6 +706,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                     "parse_inventory",
                     "parse_compiled",
                     "parse_reshard",
+                    "parse_cast_graph",
                 ]
                 .contains(&stage),
                 "unexpected E_UNSUPPORTED_VERSION stage: {stage}"
@@ -708,7 +716,7 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
         }
         "E_INT_OVERFLOW" => {
             assert!(
-                ["validate_defs", "cast", "layout", "reshard"].contains(&stage),
+                ["validate_defs", "cast", "layout", "reshard", "cast_graph"].contains(&stage),
                 "unexpected E_INT_OVERFLOW stage: {stage}"
             );
             assert!(
@@ -722,10 +730,34 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
         }
         "E_DUPLICATE_SHARD" => {
             assert!(
-                ["validate_defs", "reshard"].contains(&stage),
+                ["validate_defs", "reshard", "cast_graph"].contains(&stage),
                 "unexpected E_DUPLICATE_SHARD stage: {stage}"
             );
             assert_eq!(keys, vec!["shard_id"]);
+        }
+        "E_CAST_GRAPH_CYCLE" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["cycle"]);
+        }
+        "E_ILLEGAL_CAST_EDGE" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["src", "dst", "kind"]);
+        }
+        "E_UNREACHABLE_CAST_PATH" | "E_AMBIGUOUS_CAST_PATH" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["from", "to"]);
+        }
+        "E_UNKNOWN_NODE" | "E_DUPLICATE_NODE" | "E_INVALID_QUANT_CONFIG" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["node"]);
+        }
+        "E_DUPLICATE_EDGE" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["src", "dst"]);
+        }
+        "E_SYNTH_NAME_COLLISION" => {
+            assert_eq!(stage, "cast_graph");
+            assert_eq!(keys, vec!["tensor", "source_tensor"]);
         }
         "E_INVALID_TOPOLOGY" => {
             assert_eq!(stage, "reshard");
@@ -869,7 +901,11 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                         "tensor_count",
                         "source_tensor_count",
                         "slice_count",
+                        "placement_count",
+                        "aux_tensor_count",
                         "logical_src_bytes",
+                        "primary_dst_bytes",
+                        "aux_dst_bytes",
                         "total_src_bytes",
                         "total_dst_bytes",
                         "total_header_bytes",
@@ -890,6 +926,18 @@ pub fn assert_closed_error_schema(err_doc: &TestJson) {
                 }
                 "reshard_expert_routing" => {
                     assert_eq!(keys, vec!["check", "shard_id", "tensor"]);
+                }
+                "cast_graph_dag" => {
+                    assert!(keys == vec!["check"] || keys == vec!["check", "shard_id", "tensor"]);
+                }
+                "cast_graph_synthesis" => {
+                    assert!(
+                        keys == vec!["check", "tensor"]
+                            || keys == vec!["check", "shard_id", "tensor"]
+                    );
+                }
+                "cast_graph_overhead_proof" => {
+                    assert!(keys == vec!["check", "shard_id"] || keys == vec!["check", "field"]);
                 }
                 other => panic!("unclosed E_VERIFY_MISMATCH check: {other}"),
             }
