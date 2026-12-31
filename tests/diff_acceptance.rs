@@ -256,6 +256,12 @@ t_added\tu8\t24
     assert!(d1.summary.total_aligned_write_bytes < d64.summary.total_aligned_write_bytes);
     assert!(d64.summary.total_aligned_write_bytes < d4096.summary.total_aligned_write_bytes);
 
+    // Summary estimated_cost_units equals exact sum of per-tensor costs across all block sizes
+    for d in [&d1, &d64, &d4096] {
+        let sum_entries: u64 = d.tensors.iter().map(|t| t.estimated_cost_units).sum();
+        assert_eq!(d.summary.estimated_cost_units, sum_entries);
+    }
+
     // Exact u128 byte-delta conservation law
     let lhs =
         (d4096.summary.old_total_plan_bytes as u128) + (d4096.summary.total_growth_bytes as u128);
@@ -345,4 +351,113 @@ fn diff_rejects_invalid_block_size_overflow_and_sanity_violations() {
     let err_many =
         diff_compiled_plans(&p_many, &p, &MigrationCostParams::default(), false).unwrap_err();
     assert_lib_error(&err_many, ErrorCode::LimitExceeded, ErrorStage::Diff);
+}
+
+#[test]
+fn diff_summary_cost_equals_checked_sum_of_per_tensor_costs() {
+    // Move three u8[100] tensors from s0 to s1 with --block-size 1.
+    // Default weights (read=1, write=2, cast=4, cross_shard=3): each moved 100B tensor
+    // rounds up to 1 KiB for read, write, and cross-shard -> 1 + 2 + 3 = 6 units each.
+    // Summary must equal 6 + 6 + 6 = 18 (not 6 from rounding aggregate 300B).
+    let old_src = "\
+version 1
+default align=64 end_align=64 header=0 budget=65536 order=name_asc
+shard s0
+shard s1
+assign prefix:m shard=s0
+assign exact:keep shard=s1
+";
+    let new_src = "\
+version 1
+default align=64 end_align=64 header=0 budget=65536 order=name_asc
+shard s0
+shard s1
+assign prefix:m shard=s1
+assign exact:keep shard=s0
+";
+    let inv = "\
+name\tdtype\tshape
+m0\tu8\t100
+m1\tu8\t100
+m2\tu8\t100
+keep\tu8\t100
+";
+    let old_p = compile_plan(old_src, inv, InventoryFormat::Tsv).unwrap();
+    let new_p = compile_plan(new_src, inv, InventoryFormat::Tsv).unwrap();
+    let params = MigrationCostParams {
+        block_size: 1,
+        ..MigrationCostParams::default()
+    };
+    let d = diff_compiled_plans(&old_p, &new_p, &params, true).unwrap();
+
+    for name in ["m0", "m1", "m2", "keep"] {
+        let entry = d.tensors.iter().find(|t| t.name == name).unwrap();
+        assert_eq!(entry.kind, TensorDiffKind::MovedShard);
+        assert_eq!(entry.estimated_cost_units, 6);
+    }
+    let sum_entries: u64 = d.tensors.iter().map(|t| t.estimated_cost_units).sum();
+    assert_eq!(sum_entries, 24);
+    assert_eq!(d.summary.estimated_cost_units, sum_entries);
+
+    // Also test the exact 3-moved-tensor case with an unchanged anchor shard (6 + 6 + 6 = 18)
+    let old_anchor_src = "\
+version 1
+default align=64 end_align=64 header=0 budget=65536 order=name_asc
+shard s0
+shard s1
+assign prefix:m shard=s0
+assign exact:anchor shard=s0
+assign exact:pin shard=s1
+";
+    let new_anchor_src = "\
+version 1
+default align=64 end_align=64 header=0 budget=65536 order=name_asc
+shard s0
+shard s1
+assign prefix:m shard=s1
+assign exact:anchor shard=s0
+assign exact:pin shard=s1
+";
+    let inv_anchor = "\
+name\tdtype\tshape
+anchor\tu8\t100
+m0\tu8\t100
+m1\tu8\t100
+m2\tu8\t100
+pin\tu8\t100
+";
+    let old_anchored = compile_plan(old_anchor_src, inv_anchor, InventoryFormat::Tsv).unwrap();
+    let new_anchored = compile_plan(new_anchor_src, inv_anchor, InventoryFormat::Tsv).unwrap();
+    let diff_anchored = diff_compiled_plans(&old_anchored, &new_anchored, &params, true).unwrap();
+    for name in ["m0", "m1", "m2"] {
+        let entry = diff_anchored
+            .tensors
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap();
+        assert_eq!(entry.estimated_cost_units, 6);
+    }
+    let sum_anchored: u64 = diff_anchored
+        .tensors
+        .iter()
+        .map(|t| t.estimated_cost_units)
+        .sum();
+    assert_eq!(diff_anchored.summary.estimated_cost_units, sum_anchored);
+    assert!(diff_anchored.summary.estimated_cost_units >= 18);
+
+    // Pure 3-tensor move (old has s0 with m0,m1,m2; new has s1 with m0,m1,m2) -> exact 18
+    let old_pure = "version 1\nshard s0 align=64 budget=65536\nassign prefix:m shard=s0\n";
+    let new_pure = "version 1\nshard s1 align=64 budget=65536\nassign prefix:m shard=s1\n";
+    let inv_pure = "name\tdtype\tshape\nm0\tu8\t100\nm1\tu8\t100\nm2\tu8\t100\n";
+    let op = compile_plan(old_pure, inv_pure, InventoryFormat::Tsv).unwrap();
+    let np = compile_plan(new_pure, inv_pure, InventoryFormat::Tsv).unwrap();
+    let dp = diff_compiled_plans(&op, &np, &params, true).unwrap();
+    assert_eq!(dp.summary.estimated_cost_units, 18);
+    assert_eq!(
+        dp.tensors
+            .iter()
+            .map(|t| t.estimated_cost_units)
+            .sum::<u64>(),
+        18
+    );
 }

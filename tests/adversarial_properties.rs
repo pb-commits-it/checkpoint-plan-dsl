@@ -454,7 +454,7 @@ fn family3_cast_graph_dag_legality_padding_bound_and_tamper_property() {
     let mut quant_hits = [0usize; 7];
     let mut dequant_chain_hits = 0usize;
     let mut nonzero_pad_hits = 0usize;
-    let mut tamper_hits = [0usize; 3]; // OverheadProof, Synthesis, Dag
+    let mut tamper_hits = [0usize; 4]; // OverheadProof, Synthesis, Dag, from_dtype_mismatch (CastLegality)
 
     for case in 0..150usize {
         let q_idx = case % QuantScheme::ALL.len();
@@ -524,10 +524,11 @@ fn family3_cast_graph_dag_legality_padding_bound_and_tamper_property() {
         )
         .expect("valid cast-graph must verify");
 
-        // Tamper 60+ cases (20+ each of 3 checks)
-        if case < 75 {
-            let tk = case % 3;
+        // Tamper 100 cases (25 each of 4 checks including from_dtype_mismatch)
+        if case < 100 {
+            let tk = case % 4;
             let mut doc = parse_test_json(&valid_json).unwrap();
+            let mut check_inv = inv.clone();
             let expected_check = match tk {
                 0 => {
                     let s0 = &mut doc.get_mut("shards").unwrap().as_array_mut().unwrap()[0];
@@ -548,18 +549,38 @@ fn family3_cast_graph_dag_legality_padding_bound_and_tamper_property() {
                     *pl.get_mut("dst_bytes").unwrap() = TestJson::U64(cur + 1);
                     VerifyCheck::CastGraphSynthesis
                 }
-                _ => {
+                2 => {
                     let cp = &mut doc.get_mut("cast_paths").unwrap().as_array_mut().unwrap()[0];
                     *cp.get_mut("nodes").unwrap() =
                         TestJson::Array(vec![TestJson::Str("n_f32".into())]);
                     VerifyCheck::CastGraphDag
+                }
+                _ => {
+                    // from_dtype_mismatch: replace w0 dtype f32 -> i32 in both inventory and compiled placements
+                    check_inv = inv.replacen("w0\tf32\t", "w0\ti32\t", 1);
+                    assert_ne!(check_inv, inv);
+                    let comp_err = compile_cast_graph_bytes(
+                        graph.as_bytes(),
+                        check_inv.as_bytes(),
+                        InventoryFormat::Tsv,
+                    )
+                    .expect_err("compiler must reject mismatched from_dtype inventory");
+                    assert_eq!(comp_err.code, ErrorCode::IllegalCast);
+
+                    let s0 = &mut doc.get_mut("shards").unwrap().as_array_mut().unwrap()[0];
+                    for pl in s0.get_mut("placements").unwrap().as_array_mut().unwrap() {
+                        if pl.get("parent_tensor").unwrap().as_str() == Some("w0") {
+                            *pl.get_mut("src_dtype").unwrap() = TestJson::Str("i32".into());
+                        }
+                    }
+                    VerifyCheck::CastLegality
                 }
             };
             let tampered = format!("{}\n", doc.to_json_string());
             assert_ne!(tampered.as_bytes(), valid_json.as_bytes());
             let err = verify_compiled_cast_graph_bytes(
                 graph.as_bytes(),
-                inv.as_bytes(),
+                check_inv.as_bytes(),
                 InventoryFormat::Tsv,
                 tampered.as_bytes(),
             )
@@ -747,6 +768,12 @@ assign exact:t_rem shard=s2
         let d_ab = diff_compiled_plans(&a, &b, &p4096, false).unwrap();
         let d_ab_1 = diff_compiled_plans(&a, &b, &p1, false).unwrap();
         let d_ba = diff_compiled_plans(&b, &a, &p4096, false).unwrap();
+
+        // Summary cost additivity law: summary.estimated_cost_units == sum(entry.estimated_cost_units)
+        for d in [&d_ab, &d_ab_1, &d_ba] {
+            let sum_entries: u64 = d.tensors.iter().map(|t| t.estimated_cost_units).sum();
+            assert_eq!(d.summary.estimated_cost_units, sum_entries);
+        }
 
         // u128 byte-delta conservation law
         assert_eq!(

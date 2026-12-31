@@ -401,3 +401,93 @@ bind exact:w from=n_f32 to=n_q4a shard=s0
         run_tampered(&doc, "cast_graph_overhead_proof");
     }
 }
+
+#[test]
+fn verify_cast_graph_rejects_bind_from_dtype_mismatch_even_with_edited_src_dtype() {
+    let cases: [(&str, &str, &str, &str); 4] = [
+        // 1. Identity f32 -> f32 with i32 tensor (cast_applied = false)
+        (
+            "identity_f32_with_i32",
+            "version 1\ndefault align=64 end_align=64 header=0 budget=65536 order=name_asc\nnode n_f32 repr=f32\nshard s0\nbind exact:w from=n_f32 to=n_f32 shard=s0\n",
+            "f32",
+            "i32",
+        ),
+        // 2. Narrow f32 -> bf16 with i32 tensor (int -> float forbidden)
+        (
+            "narrow_f32_bf16_with_i32",
+            "version 1\ndefault align=64 end_align=64 header=0 budget=65536 order=name_asc\nnode n_f32 repr=f32\nnode n_bf16 repr=bf16\nedge n_f32 -> n_bf16 kind=narrow\nshard s0\nbind exact:w from=n_f32 to=n_bf16 shard=s0\n",
+            "f32",
+            "i32",
+        ),
+        // 3. Quantize f32 -> int8_sym with i32 tensor (int quantize source forbidden)
+        (
+            "quantize_f32_int8_with_i32",
+            "version 1\ndefault align=64 end_align=64 header=0 budget=65536 order=name_asc\nnode n_f32 repr=f32\nnode n_q8 repr=int8_sym block_size=16 scale_dtype=f32\nedge n_f32 -> n_q8 kind=quantize\nshard s0\nbind exact:w from=n_f32 to=n_q8 shard=s0\n",
+            "f32",
+            "i32",
+        ),
+        // 4. Quantize f16 -> int4_sym with bf16 tensor (peer 16-bit mismatch forbidden)
+        (
+            "quantize_f16_int4_with_bf16",
+            "version 1\ndefault align=64 end_align=64 header=0 budget=65536 order=name_asc\nnode n_f16 repr=f16\nnode n_q4 repr=int4_sym block_size=16 scale_dtype=f16\nedge n_f16 -> n_q4 kind=quantize\nshard s0\nbind exact:w from=n_f16 to=n_q4 shard=s0\n",
+            "f16",
+            "bf16",
+        ),
+    ];
+
+    let tmp = TempWorkDir::new("cg_from_dtype_mismatch");
+    for (label, graph, good_dt, bad_dt) in cases {
+        let good_inv = format!("name\tdtype\tshape\nw\t{good_dt}\t32\n");
+        let bad_inv = format!("name\tdtype\tshape\nw\t{bad_dt}\t32\n");
+
+        // Compiler accepts good_inv and rejects bad_inv with E_ILLEGAL_CAST
+        let plan = compile_cast_graph(graph, &good_inv, InventoryFormat::Tsv)
+            .unwrap_or_else(|e| panic!("{label}: good_inv failed: {e}"));
+        let base_json = render_cast_graph_plan_json_checked(&plan).unwrap();
+
+        let err = compile_cast_graph(graph, &bad_inv, InventoryFormat::Tsv)
+            .expect_err("cast-graph must reject mismatched inventory dtype");
+        assert_lib_error(&err, ErrorCode::IllegalCast, ErrorStage::Cast);
+
+        // Edit every placement's src_dtype to bad_dt so placement.src_dtype matches bad_inv
+        let mut doc = parse_test_json(&base_json).unwrap();
+        for sh in doc.get_mut("shards").unwrap().as_array_mut().unwrap() {
+            for pl in sh.get_mut("placements").unwrap().as_array_mut().unwrap() {
+                *pl.get_mut("src_dtype").unwrap() = TestJson::Str(bad_dt.to_string());
+            }
+        }
+        let edited_json = format!("{}\n", doc.to_json_string());
+        assert_ne!(edited_json, base_json);
+
+        let g_p = tmp.write_file(&format!("{label}.castgraph"), graph.as_bytes());
+        let bad_i_p = tmp.write_file(&format!("{label}.bad.tsv"), bad_inv.as_bytes());
+
+        // CLI verify-cast-graph MUST reject with exit 1, E_VERIFY_MISMATCH, check="cast_legality"
+        let out = run_cli_with_stdin(
+            &[
+                "verify-cast-graph",
+                "--graph",
+                g_p.to_str().unwrap(),
+                "--inventory",
+                bad_i_p.to_str().unwrap(),
+                "--compiled",
+                "-",
+            ],
+            edited_json.as_bytes(),
+        );
+        let err_doc = assert_cli_error(&out, 1, "E_VERIFY_MISMATCH", "verify", None);
+        let got_check = err_doc
+            .get("error")
+            .unwrap()
+            .get("context")
+            .unwrap()
+            .get("check")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            got_check, "cast_legality",
+            "{label}: unexpected verify check"
+        );
+    }
+}

@@ -292,6 +292,7 @@ pub fn diff_compiled_plans(
     let mut total_cast_out_bytes = 0u64;
     let mut total_cross_shard_bytes = 0u64;
     let mut total_reclaimed_bytes = 0u64;
+    let mut estimated_cost_units = 0u64;
 
     let bs = params.block_size;
 
@@ -497,6 +498,9 @@ pub fn diff_compiled_plans(
         total_reclaimed_bytes = total_reclaimed_bytes
             .checked_add(reclaimed_bytes)
             .ok_or_else(|| diff_overflow("diff_cost_units"))?;
+        estimated_cost_units = estimated_cost_units
+            .checked_add(entry_cost)
+            .ok_or_else(|| diff_overflow("diff_cost_units"))?;
 
         tensor_entries.push(TensorDiffEntry {
             name: tname.to_string(),
@@ -533,15 +537,6 @@ pub fn diff_compiled_plans(
             ],
         ));
     }
-
-    let estimated_cost_units = cost_units_checked(
-        total_aligned_read_bytes,
-        total_aligned_write_bytes,
-        total_cast_in_bytes,
-        total_cast_out_bytes,
-        total_cross_shard_bytes,
-        params,
-    )?;
 
     Ok(PlanDiff {
         schema_version: 1,

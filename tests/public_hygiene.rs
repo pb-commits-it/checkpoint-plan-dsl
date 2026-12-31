@@ -439,6 +439,7 @@ fn strict_tree_allowlist_is_opt_in_and_skips_git_file_or_dir() {
         "scripts",
         "examples",
         "docs",
+        "target",
     ];
     let mut unexpected = Vec::new();
     for entry in fs::read_dir(root).expect("read_dir repo root") {

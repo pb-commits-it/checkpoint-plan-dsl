@@ -2732,6 +2732,30 @@ pub(crate) fn verify_compiled_cast_graph(
     for (&parent_name, group) in &by_parent {
         let inv = inv_map[parent_name];
         let rule = &defs.binds[tensor_rule[parent_name]];
+        if inv.src_dtype != rule.from_dtype {
+            return Err(mismatch(
+                VerifyCheck::CastLegality,
+                format!(
+                    "tensor '{parent_name}' src_dtype '{}' does not match bind {} from node '{}' ({})",
+                    inv.src_dtype.as_str(),
+                    rule.rule_index,
+                    rule.from_node,
+                    rule.from_dtype.as_str()
+                ),
+                vec![
+                    ("shard_id", ContextValue::Str(rule.target_shard.clone())),
+                    ("tensor", ContextValue::Str(parent_name.to_string())),
+                    (
+                        "src_dtype",
+                        ContextValue::Str(inv.src_dtype.as_str().to_string()),
+                    ),
+                    (
+                        "dst_dtype",
+                        ContextValue::Str(rule.from_dtype.as_str().to_string()),
+                    ),
+                ],
+            ));
+        }
         let to_spec = defs.nodes[&rule.to_node];
         let shard_cfg = &defs.shards[&rule.target_shard];
         let expected_align = rule.align.unwrap_or(shard_cfg.align_bytes);
